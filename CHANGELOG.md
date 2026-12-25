@@ -13,35 +13,33 @@ All notable changes to EventLens. Versions follow the single-source `VERSION` fi
 - Redaction also masks secrets in command lines and URLs, MAC addresses, more path notations, two-label host names and accounts behind other notations. Reports lists fields that are masked only in part.
 - An expired sign-in at the reverse proxy is recognised and offers a reload instead of reporting an unavailable service.
 - The arrow keys, Home and End move through the evidence list in Timeline and Hunting, as the shortcut list already promised.
-- `deploy/unraid-boot.sh` replaces the boot script of the removed release executor: it switches swap off for the container's cgroup and waits until EventLens is healthy.
 - `scripts/check-image.sh` checks a built image before deployment (runtime smoke, vulnerability scan, SBOM). CI runs the same script.
-- `deploy/ci-runner` describes a CI runner for this repository with a rootless Docker daemon of its own, so CI checks the image as well and no longer waits for other repositories.
+- Text that was cut off is now readable: incident titles wrap, so the program that crashed is visible; the Settings header, the evidence tabs and the search hint fit on every screen size, and the redaction counts fill their grid.
+- Markdown reports no longer contain empty lines in the middle of the opening list when a fact, such as the source hash, is absent.
 - Browser tests run against the production build served by the backend and no longer overwrite the README images (`EVENTLENS_UPDATE_ASSETS=1` does).
 - Large logs use fewer resources end to end. The API parses straight from the spooled upload instead of copying the whole EVTX file into memory, hashes it in 1 MiB chunks, and serializes and gzips the response per 2,000 events (peak serialization memory for 100,000 events: ~144 MB → ~33 MB, byte-identical JSON).
 - Workers receive and return gzip-packed JSON as transferred buffers instead of structured-cloned object graphs, which removed close to a second of UI-thread blocking per hand-off at 100,000 events. Exports select their scope inside the worker from id-only selections and build the download from bounded chunks, so no single string holds the whole report. Redaction and masked output are unchanged.
-- An optional native normalizer (Rust/PyO3, `backend/native`) built into the Docker image roughly doubles EVTX parse throughput (2.2x on four real logs of 12–30 MiB), so the 8 s budget covers about twice as many records. It reads the same records as the `evtx` wheel and hands every record it cannot prove identical to the Python normalizer, which remains the reference and the fallback (`EVENTLENS_NATIVE_NORMALIZER=0`). A parity suite checks both paths record by record; results, redaction and the API are unchanged.
-- The README describes the live deployment as a host-managed Compose project on persistent storage, with a rollback tag and a swap guard. It replaces the standalone release executor, which a reboot had removed.
+- An optional native normalizer (Rust/PyO3, `backend/native`) built into the Docker image roughly doubles EVTX parse throughput (2.2x on four real logs of 12–30 MiB), so the parse-time budget covers about twice as many records. It reads the same records as the `evtx` wheel and hands every record it cannot prove identical to the Python normalizer, which remains the reference and the fallback (`EVENTLENS_NATIVE_NORMALIZER=0`). A parity suite checks both paths record by record; results, redaction and the API are unchanged.
 
 - Open all campaign evidence, zoom into time ranges and search by field, event ID and provider. Incident selection follows the inspected evidence.
 - Compare bookmarks and keep private session notes. Review and export scoped reports with complete source statistics.
 - Virtualize related evidence, resize panels and use compact mobile navigation and filters. Processing notices identify the analysis server.
 - Redaction preview counts distinct masked values ("1 host · 19 replacements") and shows fields exported without masking as a visible warning. Interactive API docs are off unless `EVENTLENS_API_DOCS=1`.
-- The standalone live deployment publishes only on the reverse proxy's network and is reached over HTTPS behind an Authentik login; the README shows the new health check.
 
 - Progressive disclosure: workspace descriptions, rule IDs, providers, hosts, informational level pills and secondary record facts moved to hover, focus or a "Record details" drawer; duplicate counts removed.
 - Honest empty, error and loading states: failures and progress appear beside the empty-state actions, empty lists name their real cause (noise filter, empty log, no matches) with the one action that changes it, a compact partial-analysis notice, and a lower spine on short viewports.
 - Analysis is organised around one time axis: event volume, incident windows as brackets and campaigns as linked bands share the same scale, with a hover crosshair that reads out counts per interval.
 - A compact ledger replaces the metric cards; a severity lens filters the spine, campaigns and the sortable incident register with counts that add up to the ledger total.
 - Timeline shows a compact spine of the visible evidence against the full log, with the selected record marked.
-- A slim workspace rail, a dossier strip for source, status and actions, and a fixed status strip that loading and error notices take over without moving the workspace.
+- One header holds the workspaces, source, status and actions. Loading and error notices take over a fixed status strip without moving the workspace.
 - Ambient motion follows the analysis state and has a real on/off switch (`M`, persisted, off by default with reduced motion); a presentation mode raises contrast and type size.
 - Keyboard shortcuts: `1`–`5` switch workspace, `/` searches, `?` lists shortcuts, `Esc` closes overlays and notices.
-- Geist and Geist Mono are bundled locally; the interface makes no external font requests.
+- Archivo and Geist Mono are bundled locally; the interface makes no external font requests.
 - Scale: at 100,000 events Hunting renders only the rows in view, a longer search only re-searches the previous results, the register sorts without blocking, and the redaction preview is prepared in the background (with progress) so Reports opens at once.
 - The time axis is one tab stop (arrow keys, Home and End move along time), summarises more than 150 windows per interval, shows dates in its readouts and keeps a compact scale for large counts.
 - Ledger cells open what they count; focus follows a jump into Timeline and "Show more"; the shortcuts dialog keeps focus; the date band follows scrolling; the selected record stays in view; Analysis resets its lens and sort for a new log.
 - Numbers and dates use one format throughout (`100,000`, `2026-09-09 08:31:02`); Hunting shows the date once results span several days.
-- Motion, all behind the Motion switch: a build-up when an analysis appears (counting figures, growing bars, a scan line), a scanning loading state, a fluid lens and sort, a zoom from the time axis into Timeline and a sliding rail indicator (view transitions), an inspector cross-fade, copy confirmation, a drawn drop zone and a single signal pulse on errors.
+- Motion, all behind the Motion switch: a build-up when an analysis appears (counting figures, growing bars, a scan line), a scanning loading state, a fluid lens and sort, a zoom from the time axis into Timeline (view transitions), an inspector cross-fade, copy confirmation, a drawn drop zone and a single signal pulse on errors.
 
 ## 1.2.1
 

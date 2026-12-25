@@ -94,9 +94,8 @@ export function InvestigationContext({
           <Icon name="settings" />
           <span>
             <b>Local preferences</b>
-            <small>
-              {sessionOnly ? "Interface preferences for this session" : "Saved in this browser, never with event data"}
-            </small>
+            {/* The page itself says where preferences are saved; the header only adds what is unusual. */}
+            {sessionOnly && <small>Interface preferences for this session</small>}
           </span>
         </div>
       </section>

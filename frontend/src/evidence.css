@@ -554,8 +554,13 @@
   color: var(--ink-2);
   font-size: 13px;
 }
+.audit-label {
+  white-space: nowrap;
+}
+/* 24 px to click without moving the text off the line of its label. */
 .field-search {
-  padding: 0;
+  margin: -2px 0;
+  padding: 2px 0;
   border: 0;
   background: none;
   text-align: left;
@@ -802,8 +807,13 @@ body:has(.expanded-evidence[open]) {
   .result-meta {
     display: none;
   }
+  .inspector-tabs {
+    justify-content: space-between;
+    gap: 0 10px;
+  }
   .inspector-tabs button {
     min-height: 42px;
+    font-size: 13px;
   }
   .expanded-evidence {
     width: 100%;
@@ -839,4 +849,11 @@ body:has(.expanded-evidence[open]) {
 .incident-order {
   color: var(--ink-3);
   font-size: 12px;
+}
+/* The narrowest phones: four evidence tabs on one row, with room for wider font rendering. */
+@media (max-width: 380px) {
+  .inspector-tabs {
+    gap: 0 8px;
+    padding: 0 12px;
+  }
 }

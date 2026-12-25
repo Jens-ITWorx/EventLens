@@ -216,7 +216,7 @@ function CampaignRow({
           <span>{LENS_LABELS[severityBand(campaign.severity)]}</span>
         </span>
         <span className="register-title">
-          <strong>{campaign.title}</strong>
+          <strong title={campaign.title}>{campaign.title}</strong>
         </span>
         <RowTrack
           extent={extent}
@@ -677,7 +677,7 @@ export function AnalysisView({
                       <span>{LENS_LABELS[severityBand(incident.severity)]}</span>
                     </span>
                     <span className="register-title">
-                      <strong>{incident.title}</strong>
+                      <strong title={incident.title}>{incident.title}</strong>
                       {covering.has(incident.id) && (
                         <small className="register-overlap">
                           Also evidence in “{covering.get(incident.id)?.title}”

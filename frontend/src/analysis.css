@@ -698,6 +698,7 @@
 }
 .register-row {
   min-height: 46px;
+  padding-block: 4px;
   border: 0;
   border-top: 1px solid var(--line);
   background: none;
@@ -737,12 +738,15 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A title ends with what it is about (the program that crashed), so it wraps before it is cut off. */
 .register-title strong {
-  display: block;
+  display: -webkit-box;
   overflow: hidden;
   font-weight: 580;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow-wrap: anywhere;
 }
 .register-track {
   position: relative;
@@ -971,8 +975,7 @@
     grid-area: title;
   }
   .register-title strong {
-    white-space: normal;
-    overflow-wrap: anywhere;
+    display: block;
   }
   .register-range {
     grid-area: range;

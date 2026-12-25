@@ -160,6 +160,19 @@ describe("markdown report readability", () => {
     expect(analysisToMarkdown(analysis, true)).toMatch(/- Redaction: enabled \(\d+ replacements?\)/);
   });
 
+  it("keeps the report header one unbroken list when optional facts are absent", () => {
+    for (const markdown of [report, analysisToMarkdown(analysis, true)]) {
+      const header = markdown.slice(markdown.indexOf("- Events:"), markdown.indexOf("## Summary"));
+      expect(
+        header
+          .trimEnd()
+          .split("\n")
+          .filter((line) => !line.startsWith("- ")),
+      ).toEqual([]);
+      expect(markdown).not.toContain("\n\n\n");
+    }
+  });
+
   it("does not pad inline code unless the value touches a backtick", () => {
     expect(report).toContain("- Incident ID: `c`");
   });

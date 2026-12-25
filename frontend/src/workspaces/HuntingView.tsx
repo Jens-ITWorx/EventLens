@@ -118,7 +118,7 @@ export function HuntingView({
               aria-label="Search hunting evidence"
               value={state.search}
               onChange={(event) => onChange({ search: event.target.value })}
-              placeholder="Search summaries, fields, paths, IDs or providers…"
+              placeholder="Search text, fields, paths, IDs…"
             />
           </label>
           <span className="result-count" role="status">

@@ -93,9 +93,10 @@
 .issue-list code {
   color: var(--ink);
 }
+/* Nine tiles: the total and eight categories. */
 .redaction-stats {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 1px;
   overflow: hidden;
   border: 1px solid var(--line);
@@ -104,6 +105,7 @@
 }
 .redaction-stats span {
   display: grid;
+  align-content: start;
   gap: 2px;
   padding: 11px 14px 12px;
   background: var(--sheet);
@@ -398,6 +400,9 @@ details .report-choice {
   }
   .redaction-stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .redaction-stats > :first-child {
+    grid-column: 1 / -1;
   }
   .export-actions .primary-button,
   .export-actions .secondary-button {

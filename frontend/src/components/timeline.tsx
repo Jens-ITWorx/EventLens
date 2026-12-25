@@ -786,8 +786,10 @@ export function EvidenceInspector({
                 Event ID {event.event_id ?? "—"} · {event.provider}
                 {event.outcome && (
                   <>
-                    {" "}
-                    · Audit <AuditOutcome outcome={event.outcome} />
+                    {" · "}
+                    <span className="audit-label">
+                      Audit <AuditOutcome outcome={event.outcome} />
+                    </span>
                   </>
                 )}
               </p>

@@ -124,7 +124,7 @@ python -m uv pip install --python ../.venv --no-deps dist/eventlens_native-*.whl
 
 `EVENTLENS_NATIVE_NORMALIZER=0` forces the Python normalizer. `tests/test_native_parity.py` compares both paths record by record; point `EVENTLENS_PARITY_EVTX_DIR` at a folder of `.evtx` files to include them, and use `python native/bench.py [file.evtx ...]` to measure both paths.
 
-The real-EVTX tests are skipped unless `EVENTLENS_EVTX_FIXTURE` points to the pinned public fixture; see [backend/tests/fixtures/README.md](backend/tests/fixtures/README.md). CI (`.gitea/workflows/ci.yml`) runs all of the above. It also builds the image and checks it with [scripts/check-image.sh](scripts/check-image.sh): a smoke test, a Trivy scan and a CycloneDX SBOM.
+The real-EVTX tests are skipped unless `EVENTLENS_EVTX_FIXTURE` points to the pinned public fixture; see [backend/tests/fixtures/README.md](backend/tests/fixtures/README.md). CI runs all of the above. It also builds the image and checks it with [scripts/check-image.sh](scripts/check-image.sh): a smoke test, a Trivy scan and a CycloneDX SBOM.
 
 ## Project layout
 
@@ -134,7 +134,7 @@ backend/native/  Optional Rust/PyO3 normalizer with a Python fallback
 frontend/    React + Vite browser workspace, unit tests and Playwright journeys
 samples/     Synthetic demo dataset
 scripts/     Image check, run by CI and before a deployment
-docs/        Architecture, correlation rules, privacy notes, roadmap and screenshots
+docs/        Architecture, correlation rules, privacy notes and screenshots
 Dockerfile   Multi-stage production image
 docker-compose.yml
 ```

@@ -362,7 +362,9 @@ summary:hover {
 .shortcut-hint {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
+  min-width: 24px;
   margin-left: auto;
   padding: 4px 0;
   border: 0;
