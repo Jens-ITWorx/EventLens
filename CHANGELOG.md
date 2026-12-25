@@ -14,7 +14,7 @@ All notable changes to EventLens. Versions follow the single-source `VERSION` fi
 - An expired sign-in at the reverse proxy is recognised and offers a reload instead of reporting an unavailable service.
 - The arrow keys, Home and End move through the evidence list in Timeline and Hunting, as the shortcut list already promised.
 - `deploy/unraid-boot.sh` replaces the boot script of the removed release executor: it switches swap off for the container's cgroup and waits until EventLens is healthy.
-- `deploy/check-image.sh` checks a built image before deployment (runtime smoke, vulnerability scan, SBOM). CI runs the same script.
+- `scripts/check-image.sh` checks a built image before deployment (runtime smoke, vulnerability scan, SBOM). CI runs the same script.
 - `deploy/ci-runner` describes a CI runner for this repository with a rootless Docker daemon of its own, so CI checks the image as well and no longer waits for other repositories.
 - Browser tests run against the production build served by the backend and no longer overwrite the README images (`EVENTLENS_UPDATE_ASSETS=1` does).
 - Large logs use fewer resources end to end. The API parses straight from the spooled upload instead of copying the whole EVTX file into memory, hashes it in 1 MiB chunks, and serializes and gzips the response per 2,000 events (peak serialization memory for 100,000 events: ~144 MB → ~33 MB, byte-identical JSON).

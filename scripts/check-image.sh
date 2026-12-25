@@ -3,7 +3,7 @@
 # sends the public qualification log through the API, scans it for high and critical vulnerabilities and writes an SBOM.
 # CI runs this where a Docker daemon is available; run it by hand on a host that builds its own image.
 #
-# Usage: deploy/check-image.sh IMAGE REVISION [SBOM_PATH]
+# Usage: scripts/check-image.sh IMAGE REVISION [SBOM_PATH]
 set -euo pipefail
 
 if [[ $# -lt 2 || $# -gt 3 ]]; then

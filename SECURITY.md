@@ -45,6 +45,7 @@ Malformed/corrupt files are rejected when no event can be recovered; partial rec
 - Python release installs use `backend/uv.lock` and `uv sync --locked`.
 - Base images are pinned by manifest digest in `Dockerfile`; the maintenance task is to update the tag and digest together and rerun the full validation.
 - CI runs Ruff, backend tests with deprecation warnings treated as errors, `pip-audit`, frontend lint/tests/typecheck/build, `npm audit` and deterministic Playwright journeys.
+- `scripts/check-image.sh` checks a built image: runtime smoke, a Trivy high/critical scan and a CycloneDX SBOM. CI runs it on every change; a host that builds its own image runs it again before deployment.
 - The real-EVTX CI fixture is fetched from a pinned upstream tag and accepted only when its EVTX magic and SHA-256 match the recorded value.
 - The runtime container is non-root, read-only-compatible, uses a bounded `/tmp`, drops all Linux capabilities and enables `no-new-privileges`.
 
