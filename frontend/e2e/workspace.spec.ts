@@ -28,13 +28,18 @@ test("context and global actions keep an ordered, workspace-appropriate layout",
   await expect(page.getByRole("region", { name: "Current investigation context" })).toBeVisible();
   const geometry = await page.evaluate(() => {
     const rect = (selector: string) => document.querySelector(selector)?.getBoundingClientRect();
-    const topbar = rect(".event-topbar");
+    const rail = rect(".event-topbar");
+    const strip = rect(".dossier-strip");
     const context = rect(".investigation-context");
     const actions = rect(".global-actions");
-    return { topbar, context, actions };
+    const content = rect(".workspace-content");
+    return { rail, strip, context, actions, content };
   });
-  expect(geometry.topbar?.bottom).toBeLessThanOrEqual((geometry.context?.top ?? 0) + 1);
-  expect(geometry.context?.bottom).toBeLessThanOrEqual((geometry.actions?.top ?? 0) + 1);
+  // Desktop: navigation, context and actions share one bar, in that order, without overlapping.
+  expect(geometry.rail?.right).toBeLessThanOrEqual((geometry.context?.left ?? 0) + 1);
+  expect(geometry.context?.right).toBeLessThanOrEqual((geometry.actions?.left ?? 0) + 1);
+  expect(geometry.actions?.bottom).toBeLessThanOrEqual((geometry.strip?.bottom ?? 0) + 1);
+  expect(geometry.strip?.bottom).toBeLessThanOrEqual((geometry.content?.top ?? 0) + 1);
 
   await page.getByRole("button", { name: "Settings", exact: true }).click();
   await expect(page.getByRole("region", { name: "Local preferences context" })).toBeVisible();

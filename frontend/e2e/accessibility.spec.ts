@@ -45,7 +45,7 @@ test("clipboard-enabled browsers copy the selected ID", async ({ page, context }
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(record.id);
 });
 
-test("activating evidence on mobile brings the inspector below the sticky navigation", async ({ page }) => {
+test("activating evidence on mobile brings the inspector into view above the bottom navigation", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 800 });
   await page.goto("/#timeline");
   await page.getByRole("button", { name: "Load demo", exact: true }).first().click();
@@ -60,7 +60,8 @@ test("activating evidence on mobile brings the inspector below the sticky naviga
     await expect(heading).toBeInViewport({ ratio: 1 });
     const topbar = await page.locator(".event-topbar").boundingBox();
     const rect = await heading.boundingBox();
-    expect(rect!.y).toBeGreaterThanOrEqual(topbar!.y + topbar!.height - 1);
+    expect(rect!.y).toBeGreaterThanOrEqual(0);
+    expect(rect!.y + rect!.height).toBeLessThanOrEqual(topbar!.y + 1);
   }
 });
 

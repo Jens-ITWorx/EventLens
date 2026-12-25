@@ -8,9 +8,10 @@ from datetime import UTC, datetime
 import httpx
 import pytest
 
+from app import analysis, main
 from app import correlate as correlate_module
-from app import main
-from app.models import NormalizedEvent
+from app.correlate import correlate_with_campaigns
+from app.models import AnalysisResponse, NormalizedEvent
 from app.normalize import _render_scalar, normalize_record
 from app.parser import ParseResult
 
@@ -73,13 +74,13 @@ def _request(headers: dict[str, str]) -> httpx.Response:
     return asyncio.run(send())
 
 
-def _fake_parse(_data) -> ParseResult:
+def _fake_parse(_data, **_options) -> ParseResult:
     event = NormalizedEvent(id="1", timestamp=datetime(2026, 11, 20, tzinfo=UTC), provider="Test", event_id=1, level="error", channel="Application", computer="LAB-PC", summary="x")
     return ParseResult(events=[event], issues=[], truncated=False, duration_ms=1)
 
 
 def test_analysis_response_is_gzipped_when_accepted(monkeypatch):
-    monkeypatch.setattr(main, "parse_evtx_bytes", _fake_parse)
+    monkeypatch.setattr(analysis, "parse_evtx_source", _fake_parse)
     response = _request({"Accept-Encoding": "gzip"})
     assert response.status_code == 200
     assert response.headers["content-encoding"] == "gzip"
@@ -88,7 +89,7 @@ def test_analysis_response_is_gzipped_when_accepted(monkeypatch):
 
 
 def test_analysis_response_is_plain_without_gzip_support(monkeypatch):
-    monkeypatch.setattr(main, "parse_evtx_bytes", _fake_parse)
+    monkeypatch.setattr(analysis, "parse_evtx_source", _fake_parse)
     response = _request({"Accept-Encoding": "identity"})
     assert "content-encoding" not in response.headers
     assert response.json()["events"][0]["id"] == "1"
@@ -96,4 +97,48 @@ def test_analysis_response_is_plain_without_gzip_support(monkeypatch):
 
 def test_gzip_output_is_deterministic():
     payload = b'{"events": []}' * 100
-    assert gzip.compress(payload, compresslevel=main.GZIP_LEVEL, mtime=0) == gzip.compress(payload, compresslevel=main.GZIP_LEVEL, mtime=0)
+    assert gzip.compress(payload, compresslevel=analysis.GZIP_LEVEL, mtime=0) == gzip.compress(payload, compresslevel=analysis.GZIP_LEVEL, mtime=0)
+
+
+def _large_response(count: int) -> AnalysisResponse:
+    events = [
+        normalize_record(
+            {"Event": {"System": {"Provider": {"#attributes": {"Name": "Microsoft-Windows-Security-Auditing"}}, "EventID": 4625, "Channel": "Security", "Computer": f"HOST-{index % 7}", "EventRecordID": index, "TimeCreated": {"#attributes": {"SystemTime": "2026-11-20T08:00:00Z"}}}, "EventData": {"TargetUserName": f"user\u00e9\"{index % 5}", "Note": "line\nbreak \u2028"}}},
+            record_ordinal=index,
+        )
+        for index in range(count)
+    ]
+    incidents, campaigns = correlate_with_campaigns(events)
+    return AnalysisResponse(source="caf\u00e9 \"quoted\".evtx", events=events, incidents=incidents, campaigns=campaigns)
+
+
+@pytest.mark.parametrize("count,batch", [(0, 3), (1, 3), (7, 3), (9, 3), (5_000, 2_000)])
+def test_chunked_serialization_is_byte_identical(count, batch):
+    response = _large_response(count)
+    chunks = list(analysis.response_json_chunks(response, batch=batch))
+    assert b"".join(chunks) == response.model_dump_json().encode("utf-8")
+    # Only bounded pieces exist: no chunk holds more than one batch of events.
+    if count > batch:
+        assert len(chunks) == 2 + -(-count // batch)
+
+
+def test_incremental_gzip_round_trips_to_the_same_json():
+    response = _large_response(4_321)
+    encoded = analysis.encode_response(response, compress=True)
+    assert gzip.decompress(encoded) == response.model_dump_json().encode("utf-8")
+    assert len(encoded) < len(analysis.encode_response(response, compress=False)) // 5
+
+
+def test_upload_is_parsed_from_the_spooled_stream_not_an_in_memory_copy(monkeypatch):
+    seen = []
+
+    def recording_parse(stream, **_options):
+        seen.append(stream)
+        assert stream.tell() == 0
+        return _fake_parse(stream)
+
+    monkeypatch.setattr(analysis, "parse_evtx_source", recording_parse)
+    response = _request({"Accept-Encoding": "identity"})
+    assert response.status_code == 200
+    assert len(seen) == 1 and not isinstance(seen[0], (bytes, bytearray))
+    assert hasattr(seen[0], "read") and hasattr(seen[0], "seek")

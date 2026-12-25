@@ -121,6 +121,12 @@ function isParseStats(value: unknown): value is ParseStats {
     if (!isNonnegativeInteger(value[key])) return false;
   }
   if (typeof value.truncated !== "boolean") return false;
+  for (const key of ["expected_records", "missing_records"] as const) {
+    if (value[key] !== undefined && value[key] !== null && !isNonnegativeInteger(value[key])) return false;
+  }
+  for (const key of ["missing_start", "missing_end"] as const) {
+    if (value[key] !== undefined && !isTimestamp(value[key])) return false;
+  }
   if (
     value.truncation_reason !== undefined &&
     value.truncation_reason !== null &&

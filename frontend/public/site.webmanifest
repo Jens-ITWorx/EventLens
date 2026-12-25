@@ -4,8 +4,8 @@
   "description": "Local-first Windows EVTX incident reconstruction with deterministic correlation and evidence timelines.",
   "start_url": "/#analysis",
   "display": "standalone",
-  "background_color": "#07131f",
-  "theme_color": "#07131f",
+  "background_color": "#f2f4f4",
+  "theme_color": "#f2f4f4",
   "icons": [
     {
       "src": "/eventlens-icon-192.png",

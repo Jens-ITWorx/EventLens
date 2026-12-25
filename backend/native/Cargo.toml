@@ -1,0 +1,31 @@
+[package]
+name = "eventlens-native"
+version = "0.1.0"
+edition = "2021"
+description = "Native EVTX record normalizer for EventLens (parity port of backend/app/normalize.py)"
+publish = false
+
+[lib]
+name = "eventlens_native"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Pinned to exactly what the locked `evtx` Python wheel (pyevtx-rs 0.12.1) is
+# built from, so the JSON this extension reads is byte-identical to the JSON
+# the Python path receives.
+evtx = { version = "=0.12.2", default-features = false, features = ["multithreading", "wevt_templates"] }
+pyo3 = { version = "=0.28.3", features = ["abi3-py312"] }
+pyo3-file = "=0.16.0"
+serde_json = { version = "1", features = ["preserve_order"] }
+indexmap = "2"
+# musl's allocator is slow for the many small allocations of JSON parsing;
+# mimalloc serves only this extension's Rust allocations.
+mimalloc = { version = "0.1", default-features = false, features = ["local_dynamic_tls"] }  # loadable by dlopen on musl
+
+[features]
+default = ["extension-module"]
+extension-module = ["pyo3/extension-module"]
+
+[profile.release]
+lto = "fat"
+codegen-units = 1

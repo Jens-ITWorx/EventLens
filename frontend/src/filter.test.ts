@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { filterEvents, uniqueProviders } from "./filter";
+import { createNarrowingFilter, filterEvents, uniqueProviders } from "./filter";
 import type { EventItem } from "./types";
 
 const events: EventItem[] = [
@@ -73,4 +73,46 @@ describe("event filters", () => {
   it("returns stable sorted provider options", () => {
     expect(uniqueProviders(events)).toEqual(["Application Error", "DNS Client", "Kernel General"]);
   });
+});
+
+describe("createNarrowingFilter", () => {
+  it("returns exactly what filterEvents returns while a search is typed, widened and changed", async () => {
+    const { createNarrowingFilter, filterEvents } = await import("./filter");
+    const events = Array.from({ length: 60 }, (_, i) => ({
+      id: `e${i}`,
+      timestamp: null,
+      timestamp_source: "missing",
+      timestamp_valid: false,
+      provider: i % 2 ? "Microsoft-Windows-Security-Auditing" : "Service Control Manager",
+      event_id: 4600 + i,
+      level: i % 3 ? "Information" : "Warning",
+      channel: "Security",
+      computer: `HOST-${i % 4}`,
+      category: "authentication",
+      summary: `user${i} logon`,
+      fields: {},
+    })) as unknown as Parameters<typeof filterEvents>[0];
+    const narrowing = createNarrowingFilter();
+    for (const search of ["u", "us", "user", "user4", "user42", "user4", "", "logon", "host", "user1"]) {
+      const filters = { search, category: "", level: "", provider: "", noiseMode: "all" as const };
+      expect(narrowing(events, filters).map((event) => event.id)).toEqual(
+        filterEvents(events, filters).map((event) => event.id),
+      );
+    }
+  });
+});
+
+it("does not reuse narrow results when the range, audit outcome or bookmarks change", () => {
+  const filter = createNarrowingFilter();
+  const rows = events.map((event, index) => ({
+    ...event,
+    outcome: index === 1 ? ("success" as const) : ("failure" as const),
+  }));
+  const query = { ...base, search: "pc-01" };
+  const at = Date.parse(rows[1].timestamp ?? "");
+  expect(filter(rows, { ...query, outcome: "success" })).toEqual([rows[1]]);
+  expect(filter(rows, { ...query, outcome: "failure" })).toEqual([rows[0], rows[2]]);
+  expect(filter(rows, { ...query, range: [at, at] })).toEqual([rows[1]]);
+  expect(filter(rows, { ...query, bookmarks: new Set(["3"]) })).toEqual([rows[2]]);
+  expect(filter(rows, query)).toEqual(rows);
 });

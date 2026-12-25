@@ -16,15 +16,17 @@ test("a new investigation restores its redaction default", async ({ page }) => {
 test("the review sample matches the JSON download", async ({ page }) => {
   await page.goto("/#reports");
   await page.getByRole("button", { name: "Load demo", exact: true }).click();
-  const details = page.locator("details").filter({ has: page.getByText("Preview first exported event") });
-  await details.locator("summary").press("Enter");
+  const details = page.locator("details").filter({ has: page.getByText("Compare exported events") });
+  await details.locator(":scope > summary").press("Enter");
   const downloading = page.waitForEvent("download");
   await page.getByRole("button", { name: "Export JSON" }).click();
   const download = await downloading;
   const file = await download.path();
   expect(file).toBeTruthy();
   const first = JSON.parse(await readFile(file!, "utf8")).events[0];
-  await expect(details.locator("dd")).toHaveText([first.id, first.computer || "Unknown", first.summary]);
+  const cells = details.locator(".report-compare-table tbody td");
+  await expect(cells.nth(1)).toHaveText(first.computer || "Unknown");
+  await expect(cells.nth(2)).toHaveText(first.summary);
 });
 
 test("a rejected upload identifies the retained investigation", async ({ page }) => {
@@ -46,6 +48,6 @@ test("changing workspace from a scrolled mobile view starts at the top", async (
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
   await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(100);
   await page.getByRole("navigation").getByRole("button", { name: "Analysis" }).click();
-  await expect(page.getByRole("heading", { name: "Analysis", exact: true })).toBeInViewport();
+  await expect(page.locator(".finding, .empty-intro h2")).toBeInViewport();
   await expect.poll(() => page.evaluate(() => scrollY)).toBe(0);
 });

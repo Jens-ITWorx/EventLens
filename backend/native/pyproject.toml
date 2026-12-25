@@ -1,0 +1,13 @@
+[build-system]
+requires = ["maturin>=1.9,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "eventlens-native"
+version = "0.1.0"
+description = "Optional native EVTX normalizer for EventLens; the Python normalizer remains the fallback"
+requires-python = ">=3.12"
+
+[tool.maturin]
+module-name = "eventlens_native"
+features = ["extension-module"]

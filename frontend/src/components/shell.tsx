@@ -1,10 +1,11 @@
-import { useEffect, useRef } from "react";
-import type { Analysis, Incident } from "../types";
+import { processingLabel, processingDetail } from "../app/processing";
+import { useEffect, useRef, type ReactNode } from "react";
+import type { Analysis } from "../types";
 import { sourceLabel, statusLabel } from "../app/format";
 import { WORKSPACES, type Workspace } from "../app/model";
 import { EventLensMark, Icon } from "./icons";
 
-const WORKSPACE_LABELS: Record<Workspace, string> = {
+export const WORKSPACE_LABELS: Record<Workspace, string> = {
   analysis: "Analysis",
   timeline: "Timeline",
   hunting: "Hunting",
@@ -21,7 +22,14 @@ export function WorkspaceNav({
 }) {
   const activeButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    activeButton.current?.scrollIntoView({ block: "nearest", inline: "center" });
+    const reveal = () => activeButton.current?.scrollIntoView({ block: "nearest", inline: "center" });
+    reveal();
+    // The self-hosted font can change tab widths after first paint; reveal the active tab again once it is in.
+    let current = true;
+    void document.fonts?.ready.then(() => current && reveal());
+    return () => {
+      current = false;
+    };
   }, [activeWorkspace]);
   return (
     <nav className="workspace-nav" aria-label="EventLens workspaces">
@@ -32,16 +40,19 @@ export function WorkspaceNav({
           type="button"
           className={activeWorkspace === workspace ? "active" : ""}
           aria-current={activeWorkspace === workspace ? "page" : undefined}
+          aria-keyshortcuts={String(WORKSPACES.indexOf(workspace) + 1)}
           onClick={() => onNavigate(workspace)}
         >
+          {activeWorkspace === workspace ? <span className="nav-indicator" aria-hidden="true" /> : null}
           <Icon name={workspace} />
-          <span>{WORKSPACE_LABELS[workspace]}</span>
+          <span className="nav-label">{WORKSPACE_LABELS[workspace]}</span>
         </button>
       ))}
     </nav>
   );
 }
 
+/** Desktop: the left half of the one bar at the top. Phones: a fixed five-item bottom bar. */
 export function AppTopbar({
   activeWorkspace,
   onNavigate,
@@ -53,39 +64,28 @@ export function AppTopbar({
 }) {
   return (
     <header className="event-topbar">
-      <div className="event-brand">
+      <div className="event-brand" title={`EventLens v${version} — Windows incident reconstruction`}>
         <span className="event-logo">
           <EventLensMark />
         </span>
-        <div>
-          <strong>
-            Event<span>Lens</span>
-          </strong>
-          <small>Windows incident reconstruction</small>
-        </div>
+        <strong className="brand-word">EventLens</strong>
       </div>
       <WorkspaceNav activeWorkspace={activeWorkspace} onNavigate={onNavigate} />
-      <div className="instance-status">
-        <span aria-hidden="true" />
-        <div>
-          <b>Local Instance</b>
-          <small>v{version}</small>
-        </div>
-      </div>
     </header>
   );
 }
 
 export function InvestigationContext({
   data,
-  activeIncident,
   visibleCount,
   workspace,
+  sessionOnly = false,
 }: {
   data: Analysis | null;
-  activeIncident: Incident | null;
   visibleCount?: number;
   workspace: Workspace;
+  /** Browser storage failed: preferences last only for this session. */
+  sessionOnly?: boolean;
 }) {
   if (workspace === "settings")
     return (
@@ -94,37 +94,53 @@ export function InvestigationContext({
           <Icon name="settings" />
           <span>
             <b>Local preferences</b>
-            <small>Interface preferences for this session</small>
+            <small>
+              {sessionOnly ? "Interface preferences for this session" : "Saved in this browser, never with event data"}
+            </small>
           </span>
-        </div>
-        <div className="context-facts">
-          <span>Event text, files and evidence are never stored here</span>
         </div>
       </section>
     );
-  if (!data) return null;
+  if (!data)
+    return (
+      <section className="investigation-context idle-context" aria-label="No investigation loaded">
+        <div className="investigation-source">
+          <Icon name="file" />
+          <span>
+            <b>No source loaded</b>
+            <small>Open an .evtx or load the demo</small>
+          </span>
+        </div>
+      </section>
+    );
+  const status = data.parse?.status ?? "complete";
   return (
     <section className="investigation-context" aria-label="Current investigation context">
-      <div className="investigation-source">
+      <div
+        className="investigation-source"
+        title={`${data.source}\n${
+          data.source_info ? `SHA-256 ${data.source_info.sha256}` : data.parse ? "Windows event log" : "Bundled demo"
+        }`}
+      >
         <Icon name="file" />
         <span>
-          <b title={data.source}>{sourceLabel(data.source)}</b>
-          <small>{data.parse ? "Windows event log" : "Bundled demo"}</small>
+          <b>{sourceLabel(data.source)}</b>
         </span>
       </div>
       <div className="context-facts">
-        <span className={`status-badge status-${data.parse?.status ?? "demo"}`}>{statusLabel(data)}</span>
-        <span>{data.events.length.toLocaleString()} events</span>
-        <span>
-          {data.incidents.length} incident{data.incidents.length === 1 ? "" : "s"}
-        </span>
-        {typeof visibleCount === "number" ? <span>{visibleCount.toLocaleString()} visible</span> : null}
+        {/* Analysis opens with the same status in its summary. */}
+        {workspace !== "analysis" ? (
+          <span className={`status-badge status-${status}`}>
+            <i aria-hidden="true" />
+            {statusLabel(data)}
+          </span>
+        ) : null}
+        {typeof visibleCount === "number" ? (
+          <span className="context-visible">
+            <b>{visibleCount.toLocaleString("en-US")}</b> of {data.events.length.toLocaleString("en-US")} visible
+          </span>
+        ) : null}
       </div>
-      {activeIncident ? (
-        <span className="context-incident" title={activeIncident.title}>
-          Incident: <b>{activeIncident.title}</b>
-        </span>
-      ) : null}
     </section>
   );
 }
@@ -148,37 +164,99 @@ export function GlobalActions({
       className={`global-actions ${dragging ? "dragging" : ""} ${secondary ? "global-actions-secondary" : ""}`}
       aria-label="Analysis actions"
     >
-      <div className="action-buttons">
-        <button type="button" className="primary-button" onClick={onOpen} disabled={loading}>
-          <Icon name="upload" />
-          {loading ? "Analyzing…" : "Open .evtx"}
-        </button>
-        <button type="button" className="secondary-button" onClick={onDemo} disabled={loading}>
-          <Icon name="demo" />
-          Load demo
-        </button>
-        <span className="drop-hint">Drop an .evtx file anywhere in the workspace</span>
-      </div>
-      <span className="context-muted">
-        <Icon name="privacy" /> Local, in-memory analysis
-      </span>
+      <button
+        type="button"
+        className="secondary-button demo-action"
+        onClick={onDemo}
+        disabled={loading}
+        aria-label="Load demo"
+        title="Load demo"
+      >
+        <Icon name="demo" />
+        <span>Load demo</span>
+      </button>
+      <button type="button" className="primary-button" onClick={onOpen} disabled={loading}>
+        <Icon name="upload" />
+        {loading ? "Analyzing…" : "Open .evtx"}
+      </button>
     </section>
   );
 }
 
-export function Statusbar({ data }: { data: Analysis | null }) {
-  const status = data ? (data.parse?.status ?? "complete") : "idle";
+/**
+ * The last line of the page shows provenance. Loading and errors take it over and stay in view until they are
+ * finished or dismissed, instead of pushing or covering the workspace.
+ */
+export function Statusbar({ notice, onShortcuts }: { notice?: ReactNode; onShortcuts: () => void }) {
   return (
-    <footer className="event-statusbar">
-      <span>
-        <Icon name="file" /> {data ? sourceLabel(data.source) : "No source loaded"}
-      </span>
-      <span>
-        <Icon name="info" /> {data ? `${data.events.length.toLocaleString()} events` : "Local only"}
-      </span>
-      <span className={status}>
-        <i className="status-dot" aria-hidden="true" /> {statusLabel(data)}
-      </span>
+    <footer className={`event-statusbar ${notice ? "has-notice" : ""}`}>
+      {notice ?? (
+        <>
+          <span className="statusbar-local" title={processingDetail}>
+            <Icon name="privacy" />
+            <span>{processingLabel}</span>
+          </span>
+        </>
+      )}
+      <button type="button" className="shortcut-hint" onClick={onShortcuts} aria-keyshortcuts="Shift+?">
+        <Icon name="keyboard" />
+        <span className="sr-only">Shortcuts</span>
+        <kbd aria-hidden="true">?</kbd>
+      </button>
     </footer>
+  );
+}
+
+const SHORTCUTS: [string, string][] = [
+  ["Ctrl / ⌘ K", "Quick actions and bookmark comparison"],
+  ["1 – 5", "Switch workspace"],
+  ["/", "Search in Timeline or Hunting"],
+  ["↑ ↓", "Previous / next evidence (in the evidence list)"],
+  ["M", "Toggle motion"],
+  ["?", "Show this overview"],
+  ["Esc", "Close overlays and notices"],
+];
+
+export function ShortcutsOverlay({ onClose }: { onClose: () => void }) {
+  const closeButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const previous = document.activeElement;
+    closeButton.current?.focus();
+    return () => {
+      if (previous instanceof HTMLElement) previous.focus();
+    };
+  }, []);
+  return (
+    <div className="overlay-scrim">
+      <button type="button" className="overlay-backdrop" tabIndex={-1} aria-label="Close shortcuts" onClick={onClose} />
+      <section className="shortcuts-overlay" role="dialog" aria-modal="true" aria-labelledby="shortcuts-heading">
+        <header>
+          <h2 id="shortcuts-heading">Shortcuts</h2>
+          <button
+            ref={closeButton}
+            type="button"
+            className="icon-button"
+            aria-label="Close shortcuts"
+            onClick={onClose}
+            onKeyDown={(event) => {
+              // The close button is the dialog's only control: Tab keeps focus here instead of leaving the dialog.
+              if (event.key === "Tab") event.preventDefault();
+            }}
+          >
+            <Icon name="close" />
+          </button>
+        </header>
+        <dl>
+          {SHORTCUTS.map(([keys, label]) => (
+            <div key={keys}>
+              <dt>
+                <kbd>{keys}</kbd>
+              </dt>
+              <dd>{label}</dd>
+            </div>
+          ))}
+        </dl>
+      </section>
+    </div>
   );
 }

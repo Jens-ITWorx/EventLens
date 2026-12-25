@@ -6,12 +6,25 @@ RUN npm ci --include=dev
 COPY frontend/ ./
 RUN npm run build
 
+# Native normalizer (backend/native): a Rust/PyO3 wheel built from the locked
+# Cargo.lock.  maturin bundles libgcc_s (absent from the runtime image) into the
+# wheel with patchelf; the runtime only receives the wheel, not the toolchain.
+FROM python:3.12-alpine@sha256:b64631e04e4920160c50fbe8d8df828f7f35f06f425cb44aa09bca53e708a35a AS native
+WORKDIR /build/native
+RUN apk add --no-cache 'rust=1.96.1-r0' 'cargo=1.96.1-r0' 'patchelf=0.18.0-r3' musl-dev \
+    && python -m pip install --no-cache-dir maturin==1.9.6
+COPY backend/native/Cargo.toml backend/native/Cargo.lock backend/native/pyproject.toml ./
+COPY backend/native/src/ ./src/
+RUN maturin build --release --locked --out /wheels
+
 FROM python:3.12-alpine@sha256:b64631e04e4920160c50fbe8d8df828f7f35f06f425cb44aa09bca53e708a35a AS python-deps
 WORKDIR /build/backend
 COPY backend/pyproject.toml backend/uv.lock ./
 ENV UV_PROJECT_ENVIRONMENT=/opt/venv
+COPY --from=native /wheels/ /wheels/
 RUN python -m pip install --no-cache-dir uv==0.10.0 \
-    && uv sync --locked --no-dev --no-install-project
+    && uv sync --locked --no-dev --no-install-project \
+    && uv pip install --python /opt/venv/bin/python --no-deps --no-index /wheels/eventlens_native-*.whl
 
 FROM python:3.12-alpine@sha256:b64631e04e4920160c50fbe8d8df828f7f35f06f425cb44aa09bca53e708a35a AS runtime
 ARG EVENTLENS_REVISION=local

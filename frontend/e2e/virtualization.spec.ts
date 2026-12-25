@@ -35,3 +35,27 @@ test("large timelines virtualize DOM rows and keep search usable", async ({ page
   await expect(page.locator(".event-row")).toHaveCount(1);
   await expect(page.locator(".event-row").first()).toContainText("9999");
 });
+
+test("a burst of 5000 linked events only renders visible related rows", async ({ page }) => {
+  const source = largeAnalysis(5000);
+  const incident = {
+    id: "cluster",
+    rule_id: "windows.generic.attention",
+    title: "Repeated warnings",
+    category: "other",
+    severity: "warning",
+    reasons: ["Repeated warnings"],
+    start: source.events[0].timestamp,
+    end: source.events[0].timestamp,
+    original_count: 5000,
+    compressed_count: 1,
+    evidence_event_ids: source.events.map((event) => event.id),
+  };
+  await page.route("**/api/demo", (route) => route.fulfill({ json: { ...source, incidents: [incident] } }));
+  await page.goto("/#timeline");
+  await page.getByRole("button", { name: "Load demo", exact: true }).first().click();
+  await page.getByRole("tab", { name: /^Related/ }).click();
+  const rows = page.locator(".related-event");
+  await expect(rows.first()).toBeVisible();
+  expect(await rows.count()).toBeLessThan(80);
+});

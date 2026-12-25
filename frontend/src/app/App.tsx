@@ -1,3 +1,5 @@
+import { Commands } from "../components/Commands";
+import { Icon } from "../components/icons";
 import {
   type ChangeEvent,
   type DragEvent,
@@ -8,20 +10,21 @@ import {
   useRef,
   useState,
 } from "react";
-import { markdownFromPrepared, prepareExport, type PreparedExport } from "../export";
-import { redactInBackground } from "../redactClient";
-import type { RedactionSummary } from "../redact";
+import { useReports } from "../reports";
+import { API, processingLabel } from "./processing";
+import { InvestigationDialog } from "../components/InvestigationDialog";
 import { analysisIndex } from "./indexes";
-import { filterEvents, needsAttention, uniqueProviders, type EventFilters } from "../filter";
-import type { Analysis, EventItem, Incident } from "../types";
-import { downloadText, exportStem } from "./format";
+import { createNarrowingFilter, filterEvents, needsAttention, uniqueProviders, type EventFilters } from "../filter";
+import type { Analysis, Campaign, EventItem, Incident } from "../types";
 import {
   DEFAULT_SETTINGS,
   EMPTY_FILTERS,
   EMPTY_HUNTING,
   ROW_HEIGHTS,
+  WORKSPACES,
   SETTINGS_KEY,
   readSettings,
+  prefersReducedMotion,
   type FilterState,
   type HuntingState,
   type InspectorTab,
@@ -29,32 +32,19 @@ import {
   type Workspace,
   workspaceFromHash,
 } from "./model";
+import { SERVICE_UNAVAILABLE, SIGN_IN_EXPIRED, analysisErrorMessage, signInExpired } from "./serviceErrors";
 import { isAnalysis } from "./validation";
-import { AppTopbar, GlobalActions, InvestigationContext, Statusbar } from "../components/shell";
-import { ErrorBanner, ParserIssueNotice, PartialAnalysisWarning } from "../components/states";
+import { readJsonResponse, retainAnalysisBytes } from "../transfer";
+import { withViewTransition } from "./motion";
+import { AppTopbar, GlobalActions, InvestigationContext, ShortcutsOverlay, Statusbar } from "../components/shell";
+import { AttemptContext, ErrorBanner, ParserIssueNotice, PartialAnalysisWarning } from "../components/states";
 import { AnalysisView } from "../workspaces/AnalysisView";
 import { HuntingView } from "../workspaces/HuntingView";
 import { ReportsView } from "../workspaces/ReportsView";
 import { SettingsView } from "../workspaces/SettingsView";
 import { TimelineView } from "../workspaces/TimelineView";
 
-const API = (import.meta.env.VITE_API_BASE_URL ?? (import.meta.env.DEV ? "http://127.0.0.1:8000" : "")).replace(
-  /\/$/,
-  "",
-);
 const APP_VERSION = import.meta.env.VITE_EVENTLENS_VERSION ?? "development";
-
-function analysisErrorMessage(status: number, body: unknown): string {
-  const detail = typeof body === "object" && body !== null && "detail" in body ? body.detail : null;
-  const code = typeof detail === "object" && detail !== null && "code" in detail ? detail.code : null;
-  if (code === "no_readable_events") return "No readable Windows events were found in this file.";
-  if (code === "parser_rejected_input") return "The EVTX parser rejected the input. Check the file and retry.";
-  if (code === "parse_capacity_exceeded") return "EventLens is busy analyzing another upload; retry shortly.";
-  if (status === 400) return "Upload a Windows .evtx file.";
-  if (status === 413) return "EVTX file exceeds the 50 MiB limit.";
-  if (status >= 500) return "The local EventLens service is unavailable. Check the service and retry.";
-  return `Analysis failed (HTTP ${status}).`;
-}
 
 export function App() {
   const [settings, setSettings] = useState<UiSettings>(readSettings);
@@ -67,7 +57,7 @@ export function App() {
   }, [activeWorkspace]);
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
   const [activeIncidentId, setActiveIncidentId] = useState("");
-  const [focusIncident, setFocusIncident] = useState(false);
+
   const [filters, setFilters] = useState<FilterState>(() => EMPTY_FILTERS(readSettings().defaultNoise === "attention"));
   const [hunting, setHunting] = useState<HuntingState>(EMPTY_HUNTING);
   const [redactExports, setRedactExports] = useState(() => readSettings().defaultRedaction);
@@ -78,14 +68,45 @@ export function App() {
   const [settingsNotice, setSettingsNotice] = useState("");
   const [settingsPersistenceFailed, setSettingsPersistenceFailed] = useState(false);
   const [settingsStorageConfirmed, setSettingsStorageConfirmed] = useState(false);
-  const [redactionPreview, setRedactionPreview] = useState<{
-    data: Analysis;
-    summary: RedactionSummary;
-    sample?: EventItem;
-  } | null>(null);
-  const [redactionFailed, setRedactionFailed] = useState(false);
-  const [exporting, setExporting] = useState(false);
+  const [bookmarks, setBookmarks] = useState<Set<string>>(() => new Set());
+  const [pending, setPending] = useState<File | "demo" | "clear" | null>(null);
+  const [reviewing, setReviewing] = useState(false);
+  const [campaignId, setCampaignId] = useState("");
+  const [detachedEvent, setDetachedEvent] = useState<string | null>(null);
+  const [focusedId, setFocusedId] = useState("");
+  const activeCampaign = useMemo(() => data?.campaigns?.find((c) => c.id === campaignId) ?? null, [data, campaignId]);
+  const focusIncident = !!focusedId || !!activeCampaign;
+  function setFocusIncident(value: boolean) {
+    setCampaignId("");
+    setFocusedId(value ? activeIncidentId : "");
+  }
+  useEffect(() => {
+    if (!settings.followSystem) return;
+    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const change = () => setSettings((current) => ({ ...current, motion: !media.matches }));
+    media.addEventListener("change", change);
+    return () => media.removeEventListener("change", change);
+  }, [settings.followSystem]);
+  const [commandsOpen, setCommandsOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  // After a jump into Timeline, keyboard focus follows to the selected evidence instead of falling to <body>.
+  const focusAfterNavigation = useRef(false);
+  useEffect(() => {
+    if (!focusAfterNavigation.current || activeWorkspace !== "timeline") return;
+    focusAfterNavigation.current = false;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        const target =
+          document.querySelector<HTMLElement>(".event-row.active") ??
+          // Not the search box: focus there would swallow the single-key shortcuts.
+          document.querySelector<HTMLElement>(".workspace-header h1");
+        target?.focus({ preventScroll: true });
+        if (window.matchMedia("(max-width:980px)").matches) target?.scrollIntoView({ block: "center" });
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [activeWorkspace]);
   const requestRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -117,10 +138,24 @@ export function App() {
     return () => window.removeEventListener("hashchange", onHashChange);
   }, [activeWorkspace, settings.defaultWorkspace]);
 
-  const navigate = (workspace: Workspace) => {
+  /**
+   * Switching workspaces cross-fades through a view transition (when Motion is on). A source element given a
+   * transition name, such as the clicked window on the time axis, morphs into its counterpart on the next view.
+   */
+  const navigate = (workspace: Workspace, source?: Element | null) => {
     if (workspace === activeWorkspace && window.location.hash === `#${workspace}`) return;
-    window.location.hash = workspace;
-    setActiveWorkspace(workspace);
+    const named = source instanceof HTMLElement ? source : null;
+    if (named && settings.motion) named.style.viewTransitionName = "evidence-window";
+    withViewTransition(
+      () => {
+        window.location.hash = workspace;
+        setActiveWorkspace(workspace);
+      },
+      settings.motion,
+      () => {
+        if (named) named.style.viewTransitionName = "";
+      },
+    );
   };
 
   const index = useMemo(() => (data ? analysisIndex(data) : null), [data]);
@@ -133,14 +168,28 @@ export function App() {
     [index, selectedEventId],
   );
   const anchorCandidate = selected?.timestamp ?? activeIncident?.start ?? null;
-  const evidenceIds = useMemo(
-    () => (focusIncident && activeIncident ? new Set(activeIncident.evidence_event_ids) : null),
-    [focusIncident, activeIncident],
-  );
+  const evidenceIds = useMemo(() => {
+    if (!index) return null;
+    if (activeCampaign) {
+      const ids = new Set<string>();
+      for (const id of activeCampaign.incident_ids)
+        index.incidentById.get(id)?.evidence_event_ids.forEach((eventId) => ids.add(eventId));
+      return ids;
+    }
+    return focusedId ? new Set(index.incidentById.get(focusedId)?.evidence_event_ids ?? []) : null;
+  }, [index, activeCampaign, focusedId]);
+  const timelineMarks = deferredFilters.bookmarkedOnly ? bookmarks : undefined;
+  const huntingMarks = deferredHunting.bookmarkedOnly ? bookmarks : undefined;
   const providers = useMemo(() => uniqueProviders(data?.events ?? []), [data]);
+  // Typing a longer search only re-searches the previous results (see createNarrowingFilter).
+  const [timelineFilter] = useState(createNarrowingFilter);
+  const [huntingFilter] = useState(createNarrowingFilter);
   const visibleEvents = useMemo(() => {
     const eventFilters: EventFilters = {
       search: deferredFilters.search,
+      bookmarks: timelineMarks,
+      outcome: deferredFilters.outcome,
+      range: deferredFilters.range,
       category: deferredFilters.category,
       level: deferredFilters.level,
       provider: deferredFilters.provider,
@@ -149,58 +198,91 @@ export function App() {
       windowMinutes: deferredFilters.windowMinutes,
       anchorTimestamp: deferredFilters.windowAnchor,
     };
-    return filterEvents(data?.events ?? [], eventFilters);
-  }, [data, deferredFilters, evidenceIds]);
+    return timelineFilter(data?.events ?? [], eventFilters);
+  }, [data, deferredFilters, timelineMarks, evidenceIds, timelineFilter]);
+  // When Timeline shows nothing, say whether the noise filter is what hides the events (and how many).
+  const hiddenByNoise = useMemo(() => {
+    if (visibleEvents.length || !deferredFilters.attentionOnly || evidenceIds) return 0;
+    return filterEvents(data?.events ?? [], {
+      search: deferredFilters.search,
+      bookmarks: timelineMarks,
+      outcome: deferredFilters.outcome,
+      range: deferredFilters.range,
+      category: deferredFilters.category,
+      level: deferredFilters.level,
+      provider: deferredFilters.provider,
+      noiseMode: "all",
+      windowMinutes: deferredFilters.windowMinutes,
+      anchorTimestamp: deferredFilters.windowAnchor,
+    }).length;
+  }, [data, visibleEvents, deferredFilters, timelineMarks, evidenceIds]);
   const incidentEventIds = useMemo(() => index?.incidentEventIds ?? new Set<string>(), [index]);
   const huntingResults = useMemo(() => {
-    const filtered = filterEvents(data?.events ?? [], {
+    const filtered = huntingFilter(data?.events ?? [], {
       search: deferredHunting.search,
+      bookmarks: huntingMarks,
+      outcome: deferredHunting.outcome,
+      range: deferredHunting.range,
       category: deferredHunting.category,
       level: deferredHunting.level,
-      provider: deferredHunting.provider,
+      provider: deferredHunting.additionalProviders.length ? "" : deferredHunting.provider,
       noiseMode: "all",
       windowMinutes: deferredHunting.windowMinutes,
       anchorTimestamp: deferredHunting.windowAnchor,
     });
+    const ids = new Set(deferredHunting.eventId.split(/[ ,;]+/).filter(Boolean));
+    const selectedProviders = new Set(deferredHunting.additionalProviders);
+    if (deferredHunting.provider) selectedProviders.add(deferredHunting.provider);
+    const field = deferredHunting.fieldName.trim().toLowerCase();
+    const value = deferredHunting.fieldValue.trim().toLowerCase();
+    if (
+      !ids.size &&
+      !field &&
+      !value &&
+      !deferredHunting.additionalProviders.length &&
+      !deferredHunting.computer &&
+      !deferredHunting.incidentOnly
+    )
+      return filtered;
     return filtered.filter(
       (event) =>
-        (!deferredHunting.eventId || String(event.event_id ?? "") === deferredHunting.eventId) &&
+        (!ids.size || ids.has(String(event.event_id ?? ""))) &&
+        (!selectedProviders.size || selectedProviders.has(event.provider)) &&
+        ((!field && !value) ||
+          Object.entries(event.fields ?? {}).some(([key, text]) => {
+            const name = key.toLowerCase();
+            return (!field || name === field || name.endsWith("." + field)) && text.toLowerCase().includes(value);
+          })) &&
         (!deferredHunting.computer ||
           (event.computer ?? "").toLowerCase().includes(deferredHunting.computer.toLowerCase())) &&
         (!deferredHunting.incidentOnly || incidentEventIds.has(event.id)),
     );
-  }, [data, deferredHunting, incidentEventIds]);
+  }, [data, deferredHunting, huntingMarks, incidentEventIds, huntingFilter]);
 
-  // Redaction is computed lazily, off the UI thread, and only once Reports needs it.
-  useEffect(() => {
-    if (!data || !redactExports || activeWorkspace !== "reports") return;
-    if (redactionPreview?.data === data) return;
-    let cancelled = false;
-    setRedactionFailed(false);
-    redactInBackground(data).then(
-      (result) => {
-        if (!cancelled) setRedactionPreview({ data, summary: result.summary, sample: result.analysis.events[0] });
-      },
-      () => {
-        if (!cancelled) setRedactionFailed(true);
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [data, redactExports, activeWorkspace, redactionPreview]);
-  const currentRedaction = redactionPreview?.data === data ? redactionPreview.summary : null;
+  const reports = useReports({
+    data,
+    onReports: activeWorkspace === "reports",
+    redactExports,
+    activeIncident,
+    activeCampaign:
+      activeCampaign ??
+      (activeIncident?.campaign_id ? (index?.campaignById.get(activeIncident.campaign_id) ?? null) : null),
+    visibleEvents,
+    huntingResults,
+    bookmarks,
+  });
   const rowHeight = ROW_HEIGHTS[settings.density];
-  const contextVisible =
-    activeWorkspace === "timeline"
-      ? visibleEvents.length
-      : activeWorkspace === "hunting"
-        ? huntingResults.length
-        : undefined;
+  // The filter bar of Timeline and Hunting already states "n of N"; the strip does not repeat it.
+  const contextVisible = undefined;
 
   function updateSettings(patch: Partial<UiSettings>) {
     setSettingsStorageConfirmed(false);
-    setSettings((current) => ({ ...current, ...patch }));
+    setSettings((current) => ({
+      ...current,
+      ...patch,
+      ...(patch.motion !== undefined ? { followSystem: false } : {}),
+      ...(patch.followSystem === true ? { motion: !prefersReducedMotion() } : {}),
+    }));
     setSettingsNotice("Saving preferences…");
     if (patch.defaultNoise)
       setFilters((current) => ({ ...current, attentionOnly: patch.defaultNoise === "attention" }));
@@ -209,7 +291,8 @@ export function App() {
 
   function resetSettings() {
     setSettingsStorageConfirmed(false);
-    setSettings({ ...DEFAULT_SETTINGS });
+    setSettings({ ...DEFAULT_SETTINGS, motion: !prefersReducedMotion() });
+    setFocusIncident(false);
     setFilters(EMPTY_FILTERS(true));
     setRedactExports(true);
     setSettingsNotice("Resetting preferences…");
@@ -221,7 +304,8 @@ export function App() {
     patch: Partial<T>,
   ): T {
     const next = { ...current, ...patch };
-    if (patch.windowMinutes !== undefined)
+    if (patch.windowMinutes && "range" in next) next.range = null;
+    if (patch.windowMinutes !== undefined && patch.windowAnchor === undefined)
       next.windowAnchor =
         patch.windowMinutes > 0
           ? current.windowMinutes > 0 && current.windowAnchor
@@ -240,38 +324,73 @@ export function App() {
     setHunting(EMPTY_HUNTING());
   }
 
-  function resetView(next: Analysis) {
-    setData(next);
-    setRedactExports(settings.defaultRedaction);
-    setRedactionPreview(null);
-    setRedactionFailed(false);
-    setSelectedEventId(next.events[0]?.id ?? null);
-    setActiveIncidentId(next.incidents[0]?.id ?? "");
-    setFocusIncident(false);
-    setFilters(EMPTY_FILTERS(settings.defaultNoise === "attention"));
-    resetHunting();
-    setInspectorTab("details");
+  function toggleBookmark(id: string) {
+    setBookmarks((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   }
 
-  async function loadDemo() {
+  function resetView(next: Analysis | null) {
+    setData(next);
+    setDetachedEvent(null);
+    setBookmarks(new Set());
+    setError("");
+    setRedactExports(settings.defaultRedaction);
+    const attentionOnly = settings.defaultNoise === "attention";
+    const first = next && (attentionOnly ? next.events.find(needsAttention) : next.events[0]);
+    setSelectedEventId(first?.id ?? null);
+    setActiveIncidentId(first && next ? (analysisIndex(next).incidentByEvent.get(first.id)?.id ?? "") : "");
+    setFocusIncident(false);
+    setFilters(EMPTY_FILTERS(attentionOnly));
+    resetHunting();
+    setInspectorTab("details");
+    if (window.location.hash === "#settings" || !next) navigate("analysis");
+  }
+
+  function confirmAction() {
+    setPending(null);
+    if (pending === "clear") {
+      requestRef.current?.abort();
+      requestRef.current = null;
+      setLoading(false);
+      resetView(null);
+    } else if (pending === "demo") void loadDemo(true);
+    else if (pending) void analyzeFile(pending, true);
+  }
+
+  const protectSession = !!data && (!!data.parse || !!data.source_info || !!reports.notes || bookmarks.size > 0);
+  async function loadDemo(confirmed = false) {
+    if (protectSession && !confirmed) return setPending("demo");
     requestRef.current?.abort();
+    setReviewing(false);
     const controller = new AbortController();
     requestRef.current = controller;
     setLoading(true);
     setError("");
     try {
-      const response = await fetch(`${API}/api/demo`, { cache: "no-store", signal: controller.signal });
-      const body: unknown = await response.json().catch(() => null);
+      const response = await fetch(`${API}/api/demo`, {
+        cache: "no-store",
+        redirect: "manual",
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      if (signInExpired(response)) return setError(SIGN_IN_EXPIRED);
+      setReviewing(true);
+      const { body, bytes } = await readJsonResponse(response);
       if (!response.ok) throw new Error("Demo request failed");
       if (!isAnalysis(body)) throw new Error("Demo returned an invalid response");
       if (requestRef.current !== controller || controller.signal.aborted) return;
+      if (bytes) retainAnalysisBytes(body, bytes);
       resetView(body);
     } catch (reason) {
       if (requestRef.current === controller && !controller.signal.aborted)
         setError(
           reason instanceof Error && reason.message === "Demo returned an invalid response"
             ? reason.message
-            : "The local EventLens service is unavailable. Check the service and retry.",
+            : SERVICE_UNAVAILABLE,
         );
     } finally {
       if (requestRef.current === controller) {
@@ -281,7 +400,7 @@ export function App() {
     }
   }
 
-  async function analyzeFile(file: File) {
+  async function analyzeFile(file: File, confirmed = false) {
     requestRef.current?.abort();
     requestRef.current = null;
     if (!file.name.toLowerCase().endsWith(".evtx")) {
@@ -294,6 +413,11 @@ export function App() {
       setError("EVTX file exceeds the 50 MiB limit.");
       return;
     }
+    if (!confirmed && protectSession) {
+      setLoading(false);
+      return setPending(file);
+    }
+    setReviewing(false);
     const controller = new AbortController();
     requestRef.current = controller;
     setLoading(true);
@@ -305,22 +429,27 @@ export function App() {
         method: "POST",
         body: form,
         cache: "no-store",
+        redirect: "manual",
         signal: controller.signal,
       });
-      const body: unknown = await response.json().catch(() => null);
+      if (controller.signal.aborted) return;
+      if (signInExpired(response)) return setError(SIGN_IN_EXPIRED);
+      setReviewing(true);
+      const { body, bytes } = await readJsonResponse(response);
       if (requestRef.current !== controller || controller.signal.aborted) return;
       if (!response.ok) {
         setError(analysisErrorMessage(response.status, body));
         return;
       }
       if (!isAnalysis(body)) throw new Error("Analysis returned an invalid response.");
+      if (bytes) retainAnalysisBytes(body, bytes);
       resetView(body);
     } catch (reason) {
       if (requestRef.current === controller && !controller.signal.aborted)
         setError(
           reason instanceof Error && reason.message === "Analysis returned an invalid response."
             ? reason.message
-            : "The local EventLens service is unavailable. Check the service and retry.",
+            : SERVICE_UNAVAILABLE,
         );
     } finally {
       if (requestRef.current === controller) {
@@ -332,8 +461,8 @@ export function App() {
 
   async function upload(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
-    if (file) await analyzeFile(file);
     event.target.value = "";
+    if (file) await analyzeFile(file);
   }
 
   async function drop(event: DragEvent<HTMLElement>) {
@@ -346,19 +475,81 @@ export function App() {
   function selectIncident(id: string, openTimeline = false) {
     const incident = index?.incidentById.get(id);
     if (!incident) {
+      setDetachedEvent(selectedEventId);
+      setFocusIncident(false);
       setActiveIncidentId("");
       return;
     }
+    setDetachedEvent(null);
     setActiveIncidentId(id);
     setSelectedEventId(incident.evidence_event_ids[0] ?? null);
     setInspectorTab("details");
     if (openTimeline) {
       setFilters(EMPTY_FILTERS(filters.attentionOnly));
-      setFocusIncident(true);
-      navigate("timeline");
+      setCampaignId("");
+      setFocusedId(id);
+      focusAfterNavigation.current = activeWorkspace !== "timeline";
+      // The window that was clicked on the time axis (or its campaign) zooms into the Timeline's axis.
+      const source =
+        document.querySelector(`.spine-window[data-key="w:${CSS.escape(id)}"]`) ??
+        (incident.campaign_id
+          ? document.querySelector(`.spine-campaign[data-key="c:${CSS.escape(incident.campaign_id)}"]`)
+          : null);
+      navigate("timeline", source);
+    } else if (focusIncident) {
+      setFocusedId(id);
+      setCampaignId("");
+      setFilters(EMPTY_FILTERS(filters.attentionOnly));
+    } else if (!visibleEvents.some((event) => event.id === incident.evidence_event_ids[0])) {
+      const first = index?.eventById.get(incident.evidence_event_ids[0]);
+      setFilters(EMPTY_FILTERS(!!first && filters.attentionOnly && needsAttention(first)));
     } else if (filters.windowMinutes > 0 && incident.start) {
       setFilters((current) => ({ ...current, windowAnchor: incident.start }));
     }
+  }
+
+  function openCampaign(campaign: Campaign) {
+    const first = index?.incidentById.get(campaign.incident_ids[0]);
+    if (!first) return;
+    setDetachedEvent(null);
+    setCampaignId(campaign.id);
+    setFocusedId("");
+    setActiveIncidentId(first.id);
+    setSelectedEventId(first.evidence_event_ids[0] ?? null);
+    setInspectorTab("details");
+    setFilters(EMPTY_FILTERS(filters.attentionOnly));
+    focusAfterNavigation.current = true;
+    navigate("timeline", document.querySelector('.spine-campaign[data-key="c:' + CSS.escape(campaign.id) + '"]'));
+  }
+
+  function openRange(start: number, end: number) {
+    setFocusIncident(false);
+    setFilters({ ...EMPTY_FILTERS(false), range: [start, end] });
+    setSelectedEventId(null);
+    setInspectorTab("details");
+    focusAfterNavigation.current = true;
+    navigate("timeline");
+  }
+
+  function stepIncident(delta: number) {
+    if (!data?.incidents.length) return;
+    const position = data.incidents.findIndex((item) => item.id === activeIncidentId);
+    const next = data.incidents[(position + delta + data.incidents.length) % data.incidents.length];
+    selectIncident(next.id, true);
+  }
+
+  function searchValue(value: string) {
+    setHunting({ ...EMPTY_HUNTING(), search: value });
+    navigate("hunting");
+    requestAnimationFrame(() => window.scrollTo(0, 0));
+  }
+
+  /** Ledger cells open Timeline with exactly the set they count. */
+  function exploreEvents(target: "events" | "attention") {
+    setFocusIncident(false);
+    setFilters(EMPTY_FILTERS(target === "attention"));
+    focusAfterNavigation.current = true;
+    navigate("timeline");
   }
 
   function openHuntingResult() {
@@ -368,10 +559,12 @@ export function App() {
       setFilters(EMPTY_FILTERS(filters.attentionOnly && needsAttention(selected)));
     }
     setActiveIncidentId(index?.incidentByEvent.get(selected.id)?.id ?? "");
+    focusAfterNavigation.current = true;
     navigate("timeline");
   }
 
   function selectEvent(event: EventItem) {
+    setDetachedEvent(null);
     setSelectedEventId(event.id);
     if (activeIncident?.evidence_event_ids.includes(event.id)) return;
     const incident = index?.incidentByEvent.get(event.id);
@@ -403,49 +596,119 @@ export function App() {
     }
   }
 
-  async function preparedExport(source: Analysis): Promise<PreparedExport> {
-    if (!redactExports) return prepareExport(source, false);
-    const result = await redactInBackground(source);
-    return { analysis: result.analysis, redaction: result.summary };
-  }
-
-  async function runExport(kind: "json" | "markdown") {
-    if (!data || exporting || (redactExports && !currentRedaction)) return;
-    const source = data;
-    setExporting(true);
-    try {
-      const prepared = await preparedExport(source);
-      const stem = redactExports ? "redacted" : exportStem(source.source);
-      if (kind === "json")
-        downloadText(`${stem}-eventlens.json`, JSON.stringify(prepared.analysis, null, 2), "application/json");
-      else downloadText(`${stem}-eventlens.md`, markdownFromPrepared(prepared, redactExports), "text/markdown");
-    } catch {
-      setError("The export could not be prepared. No file was written; retry the export.");
-    } finally {
-      setExporting(false);
-    }
-  }
-
   useEffect(() => {
     if (activeWorkspace !== "hunting" && activeWorkspace !== "timeline") return;
     if (activeWorkspace === "hunting" ? deferredHunting !== hunting : deferredFilters !== filters) return;
     const scopedEvents = activeWorkspace === "hunting" ? huntingResults : visibleEvents;
-    if (!selectedEventId || !scopedEvents.some((event) => event.id === selectedEventId))
-      setSelectedEventId(scopedEvents[0]?.id ?? null);
+    const next = selected && scopedEvents.includes(selected) ? selected : scopedEvents[0];
+    if (selected !== (next ?? null)) setSelectedEventId(next?.id ?? null);
+    if (!next) {
+      if (!focusIncident) setActiveIncidentId("");
+      return;
+    }
+    if (detachedEvent === next.id && !focusIncident) return;
+    if (detachedEvent) setDetachedEvent(null);
+    if (!activeIncident?.evidence_event_ids.includes(next.id))
+      setActiveIncidentId(index?.incidentByEvent.get(next.id)?.id ?? "");
   }, [
     activeWorkspace,
+    detachedEvent,
     huntingResults,
     visibleEvents,
-    selectedEventId,
+    selected,
+    index,
+    activeIncident,
+    focusIncident,
     deferredFilters,
     filters,
     deferredHunting,
     hunting,
   ]);
 
+  // Global shortcuts: never while typing, never with modifier keys (browser shortcuts stay intact).
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (document.querySelector("dialog[open]")) return;
+      const target = event.target as HTMLElement | null;
+      if (event.key === "Escape") {
+        // Esc that closes a native dropdown, or that a control already handled, is not meant for the page.
+        if (event.defaultPrevented || target?.closest("select")) return;
+        if (shortcutsOpen) setShortcutsOpen(false);
+        else if (error && data) setError("");
+        return;
+      }
+      // AltGr arrives as Ctrl+Alt on Windows; layouts that type "/" or "?" with it must still reach the shortcuts.
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k" && !shortcutsOpen) {
+        event.preventDefault();
+        setCommandsOpen(true);
+        return;
+      }
+      const altGraph = event.getModifierState?.("AltGraph");
+      if (((event.ctrlKey || event.altKey) && !altGraph) || event.metaKey || event.defaultPrevented) return;
+      if (event.repeat) return;
+      if (target?.isContentEditable || target?.closest("input, textarea, select")) return;
+      if (shortcutsOpen) return;
+      const workspace = WORKSPACES[Number(event.key) - 1];
+      if (/^[1-5]$/.test(event.key) && workspace) {
+        event.preventDefault();
+        navigate(workspace);
+      } else if (event.key === "?") {
+        event.preventDefault();
+        setShortcutsOpen(true);
+      } else if (event.key === "m" || event.key === "M") {
+        event.preventDefault();
+        updateSettings({ motion: !settings.motion });
+      } else if (event.key === "/" && (activeWorkspace === "timeline" || activeWorkspace === "hunting")) {
+        const search = document.querySelector<HTMLInputElement>(
+          activeWorkspace === "timeline"
+            ? 'input[aria-label="Search normalized evidence"]'
+            : 'input[aria-label="Search hunting evidence"]',
+        );
+        if (search) {
+          event.preventDefault();
+          search.focus();
+        }
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  const attempt = useMemo(() => ({ loading, error: data ? "" : error }), [loading, error, data]);
+  const tone = loading ? "loading" : error ? "alert" : !data ? "idle" : (data.parse?.status ?? "complete");
+  const statusNotice = error ? (
+    <ErrorBanner
+      message={error}
+      source={data?.source}
+      onDismiss={() => setError("")}
+      onDemo={() => void loadDemo()}
+      onReload={error === SIGN_IN_EXPIRED ? () => window.location.reload() : undefined}
+    />
+  ) : loading ? (
+    <div className="loading-banner" role="status" aria-live="polite">
+      <span className="loading-pulse" aria-hidden="true" />
+      {reviewing ? "Checking analysis results…" : "Waiting for analysis…"} The workspace stays available.
+      <button
+        type="button"
+        className="text-button"
+        onClick={() => {
+          requestRef.current?.abort();
+          requestRef.current = null;
+          setLoading(false);
+        }}
+      >
+        Cancel
+      </button>
+    </div>
+  ) : null;
+
   return (
     <main
       className={`event-app-shell density-${settings.density}`}
+      data-ambient={settings.ambient ? "on" : "off"}
+      data-motion={settings.motion ? "on" : "off"}
+      data-presentation={settings.presentation ? "on" : "off"}
+      data-tone={tone}
       onDragOver={(event) => {
         event.preventDefault();
         setDragging(true);
@@ -455,23 +718,47 @@ export function App() {
       }}
       onDrop={drop}
     >
-      <AppTopbar activeWorkspace={activeWorkspace} onNavigate={navigate} version={APP_VERSION} />
-      <section className="event-main" aria-label={`${activeWorkspace} workspace`}>
-        <InvestigationContext
-          data={data}
-          activeIncident={activeIncident}
-          visibleCount={contextVisible}
-          workspace={activeWorkspace}
-        />
-        {data || activeWorkspace === "settings" || loading || dragging ? (
-          <GlobalActions
-            loading={loading}
-            dragging={dragging}
-            onOpen={() => fileInput.current?.click()}
-            onDemo={() => void loadDemo()}
+      <div className="app-rail-slot" inert={shortcutsOpen}>
+        <AppTopbar activeWorkspace={activeWorkspace} onNavigate={navigate} version={APP_VERSION} />
+      </div>
+      {dragging ? (
+        <div className="drop-zone" aria-hidden="true">
+          <span>Release to analyze · {processingLabel}</span>
+        </div>
+      ) : null}
+      <section className="event-main" aria-label={`${activeWorkspace} workspace`} inert={shortcutsOpen}>
+        {loading ? <div className="load-scan" aria-hidden="true" /> : null}
+        <div className={`dossier-strip ${dragging ? "dragging" : ""}`}>
+          <InvestigationContext
+            data={data}
+            visibleCount={contextVisible}
             workspace={activeWorkspace}
+            sessionOnly={settingsPersistenceFailed}
           />
-        ) : null}
+          <div className="strip-actions">
+            <button
+              type="button"
+              className="strip-command"
+              aria-keyshortcuts="Control+k Meta+k"
+              aria-label="Quick actions"
+              title="Quick actions (Ctrl+K)"
+              onClick={() => setCommandsOpen(true)}
+            >
+              <Icon name="search" />
+              <span aria-hidden="true">Quick actions</span>
+              <kbd aria-hidden="true">Ctrl K</kbd>
+            </button>
+            {data || activeWorkspace === "settings" || loading || dragging ? (
+              <GlobalActions
+                loading={loading}
+                dragging={dragging}
+                onOpen={() => fileInput.current?.click()}
+                onDemo={() => void loadDemo()}
+                workspace={activeWorkspace}
+              />
+            ) : null}
+          </div>
+        </div>
         <input
           className="hidden-input"
           aria-label="Choose EVTX file"
@@ -480,112 +767,139 @@ export function App() {
           accept=".evtx"
           onChange={upload}
         />
-        {loading ? (
-          <div className="loading-banner" role="status" aria-live="polite">
-            <span className="loading-spinner" aria-hidden="true" />
-            Analyzing event log… The application shell remains available.
-          </div>
+        {data?.parse?.status === "partial" ? (
+          <PartialAnalysisWarning parse={data.parse} timestampDisplay={settings.timestampDisplay} />
         ) : null}
-        {error ? (
-          <ErrorBanner
-            message={error}
-            source={data?.source}
-            onDismiss={() => setError("")}
-            onDemo={() => void loadDemo()}
-          />
-        ) : null}
-        {data?.parse?.status === "partial" ? <PartialAnalysisWarning parse={data.parse} /> : null}
         {data?.parse && data.parse.status !== "partial" && data.parse.issues.length ? (
           <ParserIssueNotice parse={data.parse} />
         ) : null}
-        <div className="workspace-content" inert={loading && !data && activeWorkspace !== "settings"}>
-          {activeWorkspace === "analysis" ? (
-            <AnalysisView
-              data={data}
-              timestampDisplay={settings.timestampDisplay}
-              activeIncidentId={activeIncidentId}
-              onOpen={(incident: Incident) => selectIncident(incident.id, true)}
-              onOpenFile={() => fileInput.current?.click()}
-              onDemo={() => void loadDemo()}
-            />
-          ) : null}
-          {activeWorkspace === "timeline" ? (
-            <TimelineView
-              data={data}
-              anchorCandidate={anchorCandidate}
-              filters={filters}
-              providers={providers}
-              visibleEvents={visibleEvents}
-              selected={selected}
-              activeIncident={activeIncident}
-              activeIncidentId={activeIncidentId}
-              focusIncident={focusIncident}
-              timestampDisplay={settings.timestampDisplay}
-              rowHeight={rowHeight}
-              inspectorTab={inspectorTab}
-              onFilterChange={(patch) => setFilters((current) => windowPatch(current, patch))}
-              onResetFilters={resetFilters}
-              onFocusChange={setFocusIncident}
-              onSelectIncident={selectIncident}
-              onSelectEvent={inspectRow}
-              onMove={(delta) => moveSelection(delta, visibleEvents)}
-              onTab={setInspectorTab}
-              onOpenFile={() => fileInput.current?.click()}
-              onDemo={() => void loadDemo()}
-            />
-          ) : null}
-          {activeWorkspace === "hunting" ? (
-            <HuntingView
-              data={data}
-              anchorCandidate={anchorCandidate}
-              state={hunting}
-              providers={providers}
-              results={huntingResults}
-              selected={selected}
-              activeIncident={activeIncident}
-              timestampDisplay={settings.timestampDisplay}
-              inspectorTab={inspectorTab}
-              incidentEventIds={incidentEventIds}
-              onChange={(patch) => setHunting((current) => windowPatch(current, patch))}
-              onReset={resetHunting}
-              onSelectEvent={inspectRow}
-              onMove={(delta) => moveSelection(delta, huntingResults)}
-              onTab={setInspectorTab}
-              onOpenTimeline={openHuntingResult}
-              onOpenFile={() => fileInput.current?.click()}
-              onDemo={() => void loadDemo()}
-            />
-          ) : null}
-          {activeWorkspace === "reports" ? (
-            <ReportsView
-              data={data}
-              redactExports={redactExports}
-              redactionPreview={currentRedaction}
-              sample={redactionPreview?.data === data ? redactionPreview?.sample : undefined}
-              redactionPending={redactExports && !currentRedaction && !redactionFailed}
-              redactionFailed={redactionFailed}
-              exporting={exporting}
-              onRedactionChange={setRedactExports}
-              onExportJson={() => void runExport("json")}
-              onExportMarkdown={() => void runExport("markdown")}
-              timestampDisplay={settings.timestampDisplay}
-              onOpenFile={() => fileInput.current?.click()}
-              onDemo={() => void loadDemo()}
-            />
-          ) : null}
-          {activeWorkspace === "settings" ? (
-            <SettingsView
-              settings={settings}
-              saveNotice={settingsPersistenceFailed ? "Preferences changed for this session only" : settingsNotice}
-              storageFailed={settingsPersistenceFailed}
-              storageConfirmed={settingsStorageConfirmed}
-              onChange={updateSettings}
-              onReset={resetSettings}
-            />
-          ) : null}
-        </div>
-        <Statusbar data={data} />
+        <AttemptContext.Provider value={attempt}>
+          <div className="workspace-content">
+            {activeWorkspace === "analysis" ? (
+              <AnalysisView
+                data={data}
+                timestampDisplay={settings.timestampDisplay}
+                activeIncidentId={activeIncidentId}
+                onOpen={(incident: Incident) => selectIncident(incident.id, true)}
+                onExplore={exploreEvents}
+                onOpenCampaign={openCampaign}
+                onRange={openRange}
+                onOpenFile={() => fileInput.current?.click()}
+                onDemo={() => void loadDemo()}
+              />
+            ) : null}
+            {activeWorkspace === "timeline" ? (
+              <TimelineView
+                data={data}
+                bookmarks={bookmarks}
+                onBookmark={toggleBookmark}
+                onSearchValue={searchValue}
+                anchorCandidate={anchorCandidate}
+                filters={filters}
+                providers={providers}
+                visibleEvents={visibleEvents}
+                hiddenByNoise={hiddenByNoise}
+                selected={selected}
+                activeIncident={activeIncident}
+                activeIncidentId={activeIncidentId}
+                focusIncident={focusIncident}
+                activeCampaign={activeCampaign}
+                onStepIncident={stepIncident}
+                defaultAttention={settings.defaultNoise === "attention"}
+                timestampDisplay={settings.timestampDisplay}
+                rowHeight={rowHeight}
+                inspectorTab={inspectorTab}
+                onFilterChange={(patch) =>
+                  setFilters((current) =>
+                    windowPatch(current, {
+                      ...patch,
+                      ...(patch.outcome === "success" || patch.bookmarkedOnly ? { attentionOnly: false } : {}),
+                    }),
+                  )
+                }
+                onResetFilters={resetFilters}
+                onFocusChange={setFocusIncident}
+                onSelectIncident={selectIncident}
+                onSelectEvent={inspectRow}
+                onMove={(delta) => moveSelection(delta, visibleEvents)}
+                onTab={setInspectorTab}
+                onOpenFile={() => fileInput.current?.click()}
+                onDemo={() => void loadDemo()}
+              />
+            ) : null}
+            {activeWorkspace === "hunting" ? (
+              <HuntingView
+                data={data}
+                bookmarks={bookmarks}
+                onBookmark={toggleBookmark}
+                onSearchValue={searchValue}
+                anchorCandidate={anchorCandidate}
+                state={hunting}
+                providers={providers}
+                results={huntingResults}
+                selected={selected}
+                activeIncident={activeIncident}
+                timestampDisplay={settings.timestampDisplay}
+                inspectorTab={inspectorTab}
+                incidentEventIds={incidentEventIds}
+                onChange={(patch) => setHunting((current) => windowPatch(current, patch))}
+                onReset={resetHunting}
+                onSelectEvent={inspectRow}
+                onMove={(delta) => moveSelection(delta, huntingResults)}
+                onTab={setInspectorTab}
+                onOpenTimeline={openHuntingResult}
+                onOpenFile={() => fileInput.current?.click()}
+                onDemo={() => void loadDemo()}
+              />
+            ) : null}
+            {activeWorkspace === "reports" ? (
+              <ReportsView
+                data={data}
+                redactExports={redactExports}
+                {...reports}
+                onRedactionChange={setRedactExports}
+                timestampDisplay={settings.timestampDisplay}
+                onOpenFile={() => fileInput.current?.click()}
+                onDemo={() => void loadDemo()}
+              />
+            ) : null}
+            {activeWorkspace === "settings" ? (
+              <SettingsView
+                settings={settings}
+                saveNotice={settingsPersistenceFailed ? "Preferences changed for this session only" : settingsNotice}
+                storageFailed={settingsPersistenceFailed}
+                storageConfirmed={settingsStorageConfirmed}
+                onChange={updateSettings}
+                onReset={resetSettings}
+                onClear={data ? () => setPending("clear") : undefined}
+              />
+            ) : null}
+          </div>
+        </AttemptContext.Provider>
+        <Statusbar notice={statusNotice} onShortcuts={() => setShortcutsOpen(true)} />
       </section>
+      {pending && data && (
+        <InvestigationDialog
+          action={pending}
+          source={data.source}
+          onCancel={() => setPending(null)}
+          onConfirm={confirmAction}
+        />
+      )}
+      {commandsOpen && (
+        <Commands
+          onClose={() => setCommandsOpen(false)}
+          onNavigate={navigate}
+          onOpen={() => fileInput.current?.click()}
+          onHunt={(patch) => {
+            setHunting({ ...EMPTY_HUNTING(), ...patch });
+            navigate("hunting");
+          }}
+          onClear={data ? () => setPending("clear") : undefined}
+          bookmarks={Array.from(bookmarks).flatMap((id) => index?.eventById.get(id) ?? [])}
+        />
+      )}
+      {shortcutsOpen ? <ShortcutsOverlay onClose={() => setShortcutsOpen(false)} /> : null}
     </main>
   );
 }

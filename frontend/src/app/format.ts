@@ -11,28 +11,85 @@ export function safeDate(timestamp: string | null): Date | null {
   return Number.isNaN(date.getTime()) ? null : date;
 }
 
+/** One number style everywhere: the UI is English, so counts use en-US grouping (100,000). */
+const NUMBER_FORMAT = new Intl.NumberFormat("en-US");
+const COMPACT_FORMAT = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+
+export function formatCount(value: number): string {
+  return NUMBER_FORMAT.format(value);
+}
+
+/** Short form for tight scales: 1,390 → 1.4K. Small values stay exact. */
+export function formatCompact(value: number): string {
+  return value < 1000 ? NUMBER_FORMAT.format(value) : COMPACT_FORMAT.format(value);
+}
+
+const partFormatters = new Map<string, Intl.DateTimeFormat>();
+
+/** ISO-style parts (YYYY-MM-DD, HH:MM:SS) in UTC or the browser's zone, independent of the browser locale. */
+function zoneParts(date: Date, display: TimestampDisplay) {
+  const key = display;
+  let formatter = partFormatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat("en-CA", {
+      timeZone: display === "utc" ? "UTC" : undefined,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hourCycle: "h23",
+    });
+    partFormatters.set(key, formatter);
+  }
+  const parts = Object.fromEntries(formatter.formatToParts(date).map((part) => [part.type, part.value]));
+  return {
+    date: `${parts.year}-${parts.month}-${parts.day}`,
+    minutes: `${parts.hour}:${parts.minute}`,
+    seconds: `${parts.hour}:${parts.minute}:${parts.second}`,
+  };
+}
+
+/** The zone label shown next to times: "UTC", or the browser's own zone name. */
+export function zoneLabel(display: TimestampDisplay): string {
+  return display === "utc" ? "UTC" : Intl.DateTimeFormat().resolvedOptions().timeZone;
+}
+
 export function formatClock(timestamp: string | null, display: TimestampDisplay): string {
   const date = safeDate(timestamp);
   if (!date) return "Unknown time";
-  return display === "utc"
-    ? `${date.toISOString().slice(11, 16)} UTC`
-    : date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const { minutes } = zoneParts(date, display);
+  return display === "utc" ? `${minutes} UTC` : minutes;
 }
 
 export function formatDate(timestamp: string | null, display: TimestampDisplay): string {
   const date = safeDate(timestamp);
   if (!date) return "Unknown date";
-  return display === "utc"
-    ? date.toISOString().slice(0, 10)
-    : date.toLocaleDateString([], { year: "numeric", month: "2-digit", day: "2-digit" });
+  return zoneParts(date, display).date;
+}
+
+/** Date and time to the second for axes and readouts: "2026-09-09 08:31:02". Accepts epoch milliseconds. */
+export function formatInstant(value: number, display: TimestampDisplay, withDate = true): string {
+  const { date, seconds } = zoneParts(new Date(value), display);
+  return withDate ? `${date} ${seconds}` : seconds;
+}
+
+/** A range that only repeats the date when it changes: "2026-09-09 08:41:53 – 08:42:20". */
+export function formatInstantRange(start: number, end: number, display: TimestampDisplay): string {
+  const from = zoneParts(new Date(start), display);
+  const to = zoneParts(new Date(end), display);
+  return from.date === to.date
+    ? `${from.date} ${from.seconds} – ${to.seconds}`
+    : `${from.date} ${from.seconds} – ${to.date} ${to.seconds}`;
 }
 
 export function formatDateTime(timestamp: string | null, display: TimestampDisplay): string {
   const date = safeDate(timestamp);
   if (!date) return "Unknown — timestamp is not reliable";
-  return display === "utc"
-    ? `${date.toISOString().replace("T", " ").replace("Z", "")} (UTC)`
-    : date.toLocaleString([], { dateStyle: "medium", timeStyle: "medium" });
+  if (display === "utc") return `${date.toISOString().replace("T", " ").replace("Z", "")} (UTC)`;
+  const { date: day, seconds } = zoneParts(date, display);
+  return `${day} ${seconds} (${zoneLabel(display)})`;
 }
 
 export function formatRange(start: string | null, end: string | null, display: TimestampDisplay): string {

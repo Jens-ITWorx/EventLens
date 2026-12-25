@@ -106,3 +106,61 @@ describe("export", () => {
     expect(markdown).toContain("skipped 2");
   });
 });
+
+describe("markdown report readability", () => {
+  const incident = (id: string, severity: string, start: string, title: string) => ({
+    id,
+    rule_id: "windows.rule",
+    start,
+    end: start,
+    title,
+    category: "other",
+    severity,
+    reasons: ["Two records were temporally related; no causal claim is made."],
+    evidence_event_ids: ["1"],
+    original_count: 1,
+    compressed_count: 1,
+  });
+  const report = analysisToMarkdown(
+    {
+      ...analysis,
+      incidents: [
+        incident("a", "information", "2026-09-09T09:00:00Z", "Startup"),
+        incident("b", "warning", "2026-09-09T09:30:00Z", "Later warning"),
+        incident("c", "error", "2026-09-09T10:00:00Z", "Crash"),
+        incident("d", "warning", "2026-09-09T09:10:00Z", "Earlier warning"),
+      ],
+    },
+    false,
+  );
+
+  it("uses the interface's severity words and keeps the raw level", () => {
+    expect(report).toContain("- Severity: High (error)");
+    expect(report).toContain("- Severity: Medium (warning)");
+    expect(report).toContain("- Severity: Info (information)");
+  });
+
+  it("orders incidents by severity, then time, like the Analysis register", () => {
+    const order = ["### Crash", "### Earlier warning", "### Later warning", "### Startup"].map((title) =>
+      report.indexOf(title),
+    );
+    expect(order.every((position, index) => position > 0 && (index === 0 || position > order[index - 1]))).toBe(true);
+  });
+
+  it("opens with a summary of severities and high-severity incidents", () => {
+    const summary = report.slice(report.indexOf("## Summary"), report.indexOf("## Incidents"));
+    expect(summary).toContain("- 1 high, 2 medium, 1 info");
+    expect(summary).toContain("Crash");
+  });
+
+  it("writes reasons as prose and counts without (s)", () => {
+    expect(report).toContain("- Reason: Two records were temporally related; no causal claim is made.");
+    expect(report).not.toMatch(/\(s\)/);
+    expect(report).toContain("- Redaction: disabled");
+    expect(analysisToMarkdown(analysis, true)).toMatch(/- Redaction: enabled \(\d+ replacements?\)/);
+  });
+
+  it("does not pad inline code unless the value touches a backtick", () => {
+    expect(report).toContain("- Incident ID: `c`");
+  });
+});

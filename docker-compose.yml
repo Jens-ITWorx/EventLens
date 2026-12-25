@@ -11,9 +11,6 @@ services:
     restart: unless-stopped
     ports:
       - "127.0.0.1:1252:8000"
-    labels:
-      net.unraid.docker.webui: "http://localhost:1252"
-      net.unraid.docker.icon: "http://localhost:1252/eventlens-icon-512.png"
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -24,6 +21,8 @@ services:
     mem_limit: 1g
     memswap_limit: 1g
     cpus: 2.0
+    # Each upload is analyzed in a process of its own; this leaves room for them and stops a runaway.
+    pids_limit: 128
     logging:
       driver: json-file
       options:

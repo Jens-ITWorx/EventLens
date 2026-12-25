@@ -7,10 +7,12 @@
     "lint": "eslint src && prettier --check src e2e",
     "build": "tsc --noEmit && vite build",
     "test": "vitest run --passWithNoTests",
-    "test:e2e": "playwright test",
+    "test:e2e": "npm run build && playwright test",
     "format": "prettier --write src e2e"
   },
   "dependencies": {
+    "@fontsource-variable/archivo": "^5.3.1",
+    "@fontsource-variable/geist-mono": "^5.3.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },

@@ -2,7 +2,9 @@ import { expect, test } from "@playwright/test";
 
 test("demo investigation workflow crosses Analysis, Timeline and Reports", async ({ page }) => {
   await page.goto("/#analysis");
-  await expect(page.getByRole("heading", { name: "No event log loaded", exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Open an event log to see what happened", exact: true }),
+  ).toBeVisible();
   await page.getByRole("button", { name: "Load demo", exact: true }).first().click();
   await expect(
     page.getByRole("region", { name: "Current investigation context" }).getByText("bundled-demo", { exact: true }),
@@ -11,7 +13,7 @@ test("demo investigation workflow crosses Analysis, Timeline and Reports", async
   await expect(page.getByText("Analysis status", { exact: true })).toBeVisible();
   await expect(page.getByText("Deterministic demo fixture", { exact: true })).toBeVisible();
   await expect(page.getByText("Current source", { exact: true })).toHaveCount(0);
-  await expect(page.getByText("How to continue", { exact: true })).toBeVisible();
+  await expect(page.getByText(/^Select a window on the time axis/)).toBeVisible();
 
   await page.getByText("Service failure recorded", { exact: true }).click();
   await expect(page).toHaveURL(/#timeline$/);

@@ -47,6 +47,14 @@ class NormalizedEvent(BaseModel):
         return self
 
 
+def chronological_key(event: NormalizedEvent) -> tuple[bool, datetime, int, str]:
+    """Reliable timestamps first, in time order; equal times keep the record order."""
+    reliable = event.timestamp is not None and event.timestamp_valid
+    # Parser ids are record numbers, so 9 comes before 10; other ids follow in text order.
+    number = int(event.id) if event.id.isascii() and event.id.isdigit() else 2**64
+    return (not reliable, event.timestamp if reliable else datetime.max.replace(tzinfo=UTC), number, event.id)
+
+
 class IncidentCluster(BaseModel):
     id: str = Field(max_length=128)
     rule_id: str = Field(max_length=128)
@@ -94,6 +102,11 @@ class ParseStats(BaseModel):
     parsed_events: int = Field(ge=0)
     records_seen: int = Field(ge=0)
     skipped_records: int = Field(ge=0)
+    # Counted from the file structure, independent of the parser; null when that is not possible.
+    expected_records: int | None = Field(default=None, ge=0)
+    missing_records: int | None = Field(default=None, ge=0)
+    missing_start: datetime | None = None
+    missing_end: datetime | None = None
     issue_count: int = Field(ge=0)
     truncated: bool
     truncation_reason: str | None = Field(default=None, max_length=64)

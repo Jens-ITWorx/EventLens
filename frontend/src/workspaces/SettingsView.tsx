@@ -1,3 +1,5 @@
+import { processingDetail } from "../app/processing";
+import { formatDateTime } from "../app/format";
 import { WORKSPACES, type UiSettings } from "../app/model";
 import { Icon } from "../components/icons";
 import { WorkspaceHeader } from "../components/states";
@@ -9,6 +11,7 @@ type SettingsViewProps = {
   storageConfirmed: boolean;
   onChange: (patch: Partial<UiSettings>) => void;
   onReset: () => void;
+  onClear?: () => void;
 };
 
 type OptionCardProps = {
@@ -40,6 +43,7 @@ export function SettingsView({
   storageConfirmed,
   onChange,
   onReset,
+  onClear,
 }: SettingsViewProps) {
   const headerAction = (
     <div className="settings-header-status">
@@ -58,10 +62,10 @@ export function SettingsView({
   return (
     <>
       <WorkspaceHeader
-        eyebrow="Local preferences"
         title="Settings"
         description="Browser-local display defaults for this device. Investigation evidence is never stored here."
         action={headerAction}
+        visible
       />
       <div className="settings-layout">
         <div className="settings-preferences">
@@ -111,6 +115,59 @@ export function SettingsView({
                 />
               </div>
             </fieldset>
+            <div className="settings-example" style={{ minHeight: settings.density === "compact" ? 48 : 58 }}>
+              <span className="mono">{formatDateTime("2026-09-09T08:32:07.000Z", settings.timestampDisplay)}</span>
+              <strong>Sample event · 7031</strong>
+            </div>
+          </section>
+
+          <section className="settings-section panel" aria-labelledby="motion-heading">
+            <header>
+              <Icon name="motion" />
+              <div>
+                <h2 id="motion-heading">Motion & presentation</h2>
+                <p>Choose how much moves on screen and how large it reads.</p>
+              </div>
+            </header>
+            <div className="preference-rows">
+              {(
+                [
+                  ["followSystem", "Follow system motion preference", "Use the reduced motion setting on this device."],
+                  [
+                    "motion",
+                    "Interface motion",
+                    "Transitions and selection feedback. Changing this turns off system sync. Shortcut: M.",
+                  ],
+                  ["ambient", "Ambient motion", "The line that travels along the scale while no log is open."],
+                  [
+                    "presentation",
+                    "Presentation mode",
+                    "Higher contrast and larger type for projectors and screen sharing; stops ambient motion.",
+                  ],
+                ] as const
+              ).map(([key, title, description]) => (
+                <label className="preference-row preference-switch-row" key={key}>
+                  <span>
+                    <strong>{title}</strong>
+                    <small>{description}</small>
+                  </span>
+                  <span className="preference-switch">
+                    <input
+                      className="sr-only"
+                      type="checkbox"
+                      role="switch"
+                      aria-label={title}
+                      checked={settings[key]}
+                      onChange={(event) => onChange({ [key]: event.target.checked })}
+                    />
+                    <span className="preference-switch-track" aria-hidden="true">
+                      <span />
+                    </span>
+                    <b aria-hidden="true">{settings[key] ? "On" : "Off"}</b>
+                  </span>
+                </label>
+              ))}
+            </div>
           </section>
 
           <section className="settings-section panel" aria-labelledby="investigation-defaults-heading">
@@ -148,7 +205,10 @@ export function SettingsView({
                     onChange({ defaultWorkspace: event.target.value as UiSettings["defaultWorkspace"] })
                   }
                 >
-                  {WORKSPACES.map((workspace) => (
+                  {/* Settings is a place to visit, not to start in; an older stored choice stays selectable. */}
+                  {WORKSPACES.filter(
+                    (workspace) => workspace !== "settings" || settings.defaultWorkspace === "settings",
+                  ).map((workspace) => (
                     <option key={workspace} value={workspace}>
                       {workspace[0].toUpperCase() + workspace.slice(1)}
                     </option>
@@ -183,7 +243,6 @@ export function SettingsView({
           <header>
             <Icon name="privacy" />
             <div>
-              <p className="eyebrow">{storageFailed ? "Session only" : "Browser-local only"}</p>
               <h2 id="local-privacy-heading">Local data & privacy</h2>
             </div>
           </header>
@@ -192,6 +251,12 @@ export function SettingsView({
               ? "Preferences are available for this session only because browser storage is unavailable."
               : "Only your interface preferences remain in this browser."}
           </p>
+          <p className="processing-note">{processingDetail}</p>
+          {onClear && (
+            <button type="button" className="secondary-button" onClick={onClear}>
+              Clear investigation
+            </button>
+          )}
           <div className="privacy-facts">
             <section>
               <strong>{storageFailed ? "Not saved to browser storage" : "Stored locally"}</strong>

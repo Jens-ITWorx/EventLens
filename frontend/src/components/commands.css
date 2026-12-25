@@ -1,0 +1,58 @@
+.commands {
+  max-height: 85dvh;
+  overflow-y: auto;
+}
+.commands header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+.commands-list {
+  display: grid;
+  margin-top: 10px;
+}
+.commands-list button {
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--radius);
+  background: none;
+  text-align: left;
+}
+.commands-list button:is(:hover, :focus-visible):enabled {
+  background: var(--accent-wash);
+  color: var(--accent-2);
+}
+.commands-list button:disabled {
+  color: var(--ink-3);
+}
+.commands.comparing {
+  width: min(860px, 94vw);
+}
+.compare-pickers {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.commands table {
+  width: 100%;
+  margin-top: 14px;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.commands :is(td, th) {
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.commands .diff td {
+  background: var(--accent-wash);
+}
+@media (max-width: 500px) {
+  .commands :is(td, th) {
+    padding: 6px 3px;
+  }
+}

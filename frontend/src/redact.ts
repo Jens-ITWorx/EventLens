@@ -8,16 +8,21 @@ export type RedactionSummary = {
   paths: number;
   domains: number;
   sources: number;
+  secrets: number;
   total: number;
   /** Field keys whose non-empty values were exported unchanged in at least one event. */
   untouchedFieldKeys: string[];
   untouchedFieldCount: number;
+  /** Field keys of which a part was masked while other text was exported unchanged. */
+  partlyMaskedFieldKeys: string[];
+  partlyMaskedFieldCount: number;
   /** Number of distinct pseudonyms per category, e.g. 3 hosts → [REDACTED_HOST_1..3]. */
   distinct: Record<RedactionCategory, number>;
 };
 export type RedactionResult = { analysis: Analysis; summary: RedactionSummary };
-export type RedactionCategory = "hosts" | "identities" | "emails" | "ips" | "paths" | "domains" | "sources";
+export type RedactionCategory = "hosts" | "identities" | "emails" | "ips" | "paths" | "domains" | "sources" | "secrets";
 
+/** `value` decides the pseudonym: a short host name shares the one of its full name. */
 type KnownValue = { value: string; category: RedactionCategory };
 
 const LABELS: Record<RedactionCategory, string> = {
@@ -28,33 +33,132 @@ const LABELS: Record<RedactionCategory, string> = {
   paths: "PATH",
   domains: "DOMAIN",
   sources: "SOURCE",
+  secrets: "SECRET",
 };
 export const MAX_UNTOUCHED_KEYS = 50;
 
-const EMAIL_RE = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
-const DOMAIN_IDENTITY_RE = /(?<![\w:])[A-Za-z0-9][A-Za-z0-9._-]{1,}\\[A-Za-z0-9._-]{1,}\$?(?![\w])/g;
+const TILE_NOUNS: Record<RedactionCategory, [string, string]> = {
+  hosts: ["host", "hosts"],
+  identities: ["identity", "identities"],
+  emails: ["email address", "email addresses"],
+  ips: ["IP address", "IP addresses"],
+  paths: ["path", "paths"],
+  domains: ["domain", "domains"],
+  sources: ["source name", "source names"],
+  secrets: ["password or key", "passwords or keys"],
+};
+
+export type RedactionTile = { category: RedactionCategory | "total"; count: number; label: string; detail: string };
+
+/**
+ * The preview counts what a reader recognises: distinct values that were masked ("1 host"), with how often
+ * they were replaced as detail ("19 replacements"). Occurrence counts alone read as "19 hosts" for one computer.
+ */
+export function redactionTiles(summary: RedactionSummary): RedactionTile[] {
+  const plural = (count: number, [one, many]: [string, string]) => (count === 1 ? one : many);
+  return [
+    { category: "total", count: summary.total, label: "replacements in total", detail: "" },
+    ...(Object.keys(TILE_NOUNS) as RedactionCategory[]).map((category) => {
+      const count = summary.distinct[category] ?? 0;
+      const occurrences = summary[category];
+      return {
+        category,
+        count,
+        label: plural(count, TILE_NOUNS[category]),
+        detail: `${occurrences.toLocaleString("en-US")} ${occurrences === 1 ? "replacement" : "replacements"}`,
+      };
+    }),
+  ];
+}
+
+const EMAIL_RE = /(?<![\p{L}\p{N}])[\p{L}\p{N}._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/giu;
+const DOMAIN_IDENTITY_RE = /(?<![\p{L}\p{N}_:])[\p{L}\p{N}][\p{L}\p{N}._-]+\\[\p{L}\p{N}._-]+\$?(?![\p{L}\p{N}_])/gu;
 const SID_RE = /\bS-\d(?:-\d+){2,}\b/gi;
 const MACHINE_ACCOUNT_RE = /\b[A-Za-z0-9][A-Za-z0-9_.-]{1,}\$(?![\w])/g;
+const MAC_RE = /(?<![0-9A-F:-])[0-9A-F]{2}([:-])(?:[0-9A-F]{2}\1){4}[0-9A-F]{2}(?![0-9A-F:-])/gi;
 const IPV4_RE = /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/g;
 const IPV4_MAPPED_IPV6_RE = /(?<![0-9A-Fa-f:])(?:[0-9A-Fa-f]{0,4}:){2,8}(?:\d{1,3}\.){3}\d{1,3}(?![\w:])/gi;
 const IPV6_RE = /(?<![0-9A-Fa-f:])(?:[0-9A-Fa-f]{0,4}:){2,8}[0-9A-Fa-f]{0,4}(?![0-9A-Fa-f:])/g;
-const QUOTED_PATH_RE = /(["'])(?=((?:[A-Za-z]:\\|\\\\)))([\s\S]*?)\1/g;
-const UNQUOTED_PATH_RE =
-  /(?<![\w])(?:[A-Za-z]:\\|\\\\)(?:[^\\/:*?"<>|\r\n]+\\)+[^\\/:*?"<>|\r\n]*?\.[A-Za-z0-9]{1,8}(?=$|[\s,;:!?)]|["'])/g;
-// Three or more DNS labels ending in an alphabetic TLD (fileserver.corp.example).
-// Two-label names are skipped on purpose so file names such as app.exe survive.
+
+// --- paths ---
+// A path ends at a file extension when it has one. Otherwise nothing marks its end, because folder
+// names contain spaces: the rest of the sentence is masked with it rather than half of a name exported.
+const SEGMENT = String.raw`(?:(?![A-Za-z]:[\\/])[^\\/:*?"<>|\r\n])`;
+const PATH_REST = String.raw`(?:${SEGMENT}+[\\/])*(?:${SEGMENT}*?\.[A-Za-z0-9]{1,8}(?=$|[\s,;:!?)\]]|["'])|${SEGMENT}*)`;
+const PATH_ROOTS = [
+  String.raw`(?:file:\/{2,3}|\\\\[?.]\\)?[A-Za-z]:[\\/](?=[^\s\\/])`,
+  String.raw`\\(?:Device|SystemRoot|\?\?)\\`,
+  String.raw`\\\\[?.]\\`,
+  String.raw`(?:\\\\|file:\/\/)[^\s\\/:*?"<>|]+[\\/]`,
+];
+const UNQUOTED_PATH_RE = new RegExp(String.raw`(?<![\p{L}\p{N}_\\])(?:${PATH_ROOTS.join("|")})${PATH_REST}`, "giu");
+const UNC_HOST_RE = /(?<![\p{L}\p{N}_\\])\\\\[\p{L}\p{N}][\p{L}\p{N}._-]*/gu;
+const HOME_PATH_RE = /(?<![\w.:/])\/(?:home|Users)\/[^\s"'<>|;,)]+/g;
+const QUOTED_PATH_RE = /(["'])(?=((?:[A-Za-z]:[\\/]|\\|file:\/\/)))([\s\S]*?)\1/g;
+
+// --- host names ---
+// Three or more labels are a host name. Two labels are one only with a well-known ending, so that
+// file names such as app.exe and names such as ASP.NET survive.
 const FQDN_RE =
-  /(?<![\w.-])(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.){2,}[A-Za-z][A-Za-z0-9-]{1,62}(?![\w.-])/g;
+  /(?<![\w.-])(?:[A-Za-z0-9_](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9])?\.){2,}[A-Za-z][A-Za-z0-9-]{1,62}(?![\w-]|\.\w)/g;
+const TWO_LABEL_HOST_RE =
+  /(?<![\w.-])(?!(?:system|asp|ado|vb|microsoft)\.)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.(?:corp|local|localdomain|lan|internal|intranet|home|domain|priv|private|ad|test|example|com|net|org|edu|gov|info|biz|cloud|tech|dev|io|co|eu|be|nl|de|fr|uk|lu|ie|ch|at|es|pt|it|pl|cz|dk|se|no|fi|us|ca|au)(?![\w-]|\.\w)/gi;
+
+// --- secrets ---
+const SECRET_HINT_RE = /pass|pwd|secret|token|api.?key|securestring|bearer|basic|\buser\b/i;
+const SECRET_VALUE = String.raw`("[^"]*"|'[^']*'|[^\s"',;&]+)`;
+/** Each pattern keeps its first group and masks the second one. */
+const SECRET_RES = [
+  new RegExp(
+    String.raw`((?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|access[_-]?key)["']?\s*[:=]\s*)${SECRET_VALUE}`,
+    "gi",
+  ),
+  new RegExp(String.raw`((?<!\w)[-/](?:password|passwd|pass|pwd|token|secret)\s+)${SECRET_VALUE}`, "gi"),
+  new RegExp(String.raw`(ConvertTo-SecureString\s+(?:-String\s+)?)${SECRET_VALUE}`, "gi"),
+  /(\bnet1?(?:\.exe)?\s+user\s+)([^\s/]\S*(?:\s+[^\s/]\S*)?)/gi,
+  /(\bAuthorization:\s*(?:Basic|Bearer)\s+|\bBearer\s+(?=\S*[\d._=-]))([\w.~+/=-]+)/gi,
+];
+const URL_LOGIN_RE = /(?<=:\/\/)[^\s/@"'<>]+(?=@)/g;
+
+// --- field names ---
 const IDENTITY_KEY_RE =
-  /(user(name)?|account|upn|principal|subject.*user|target.*user|machineaccount|sid|email|membername)/i;
+  /(user(name)?|account|upn|principal|subject.*user|target.*user|machineaccount|email|membername|ownername|callername|(^|[._])(displayname|fullname|givenname|surname)$)/i;
+/** Case-sensitive on purpose: TargetUserSid is an identity, SSID the name of a wireless network. */
+const SID_KEY_RE = /(?:^|[^A-Za-z]|[a-z])(?:Sid|SID)|(?:^|[._])sid/;
 const EMAIL_KEY_RE = /(email|mail)/i;
-const HOST_KEY_RE = /(computer|host(name)?|workstation|machine|servername|dnshostname)/i;
-const DOMAIN_KEY_RE = /(domain(name)?|queryname|(^|[._])query$|realm)$/i;
-const PATH_KEY_RE = /(path|filename|image|executable|process(name)?|command(line)?)/i;
+const HOST_KEY_RE =
+  /(computer|host(name)?|workstation|machine|servername|dnshostname|bssid$|mac(addr(ess)?)?$|stationid$|targetinfo$)/i;
+const DOMAIN_KEY_RE = /(domain(name)?|queryname|(^|[._])query|realm|(^|[._])ssid)$/i;
+const PATH_KEY_RE =
+  /(path|filename|image|executable|process(?!_?id)(name)?|command(line)?|directory|folder|sharename|objectname|relativetargetname|taskname|scriptblock|contextinfo|(^|[._])(payload|application)$)/i;
 const IP_KEY_RE = /(^|[._])(ip|ipaddress|sourceaddress|destinationaddress|remoteaddress|clientaddress|address)$/i;
 const SOURCE_KEY_RE = /(^|[._])(source|sourcename|sourcefile|logfile)$/i;
+
+/**
+ * Words that EventLens itself and Windows use in titles and reasons. An account or computer with such a
+ * name is masked in its own field; replacing the word everywhere would only make the report unreadable.
+ */
+const EVERYDAY_WORDS = new Set(
+  (
+    "account accounts activity address admin administrator analysis application audit auditing burst cause channel " +
+    "client computer crash created data default device dns domain error event events evidence failed failure group " +
+    "guest host identity incident information install installed kernel local lockout log logon logs machine member " +
+    "microsoft name network none normal null of on power process program public record recorded records report " +
+    "reporting root same security sequence server service services session shutdown sign-in single source started " +
+    "startup stopped system test time timeout unexpected unknown unavailable user users warning window windows"
+  ).split(" "),
+);
+/** Values whose field name says nothing, by provider and event: a DCOM permission error carries domain and account. */
+const POSITIONAL_FIELDS = new Map<string, Record<string, RedactionCategory>>([
+  ["microsoft-windows-distributedcom 10016", { param6: "domains", param7: "identities" }],
+]);
+/** The account name in a profile path such as C:\Users\smith\ or /home/smith/. */
+const PROFILE_FOLDER_RE =
+  /(?:\\|[A-Za-z]:\/)Users[\\/]+([^\\/:*?"<>|\r\n]{3,64})[\\/]|(?:^|[\s"'=(])\/home\/([^/\s]{3,64})\//gi;
+const SHARED_PROFILES = new Set(["all users", "default user", "defaultapppool", "public"]);
 const REPLACEMENT_RE = /^\[REDACTED_[A-Z]+(?:_\d+)?\]$/;
 const PATTERNED_RE = /\[REDACTED_[A-Z]+(?:_\d+)?\]/;
+const ALL_REPLACEMENTS_RE = /\[REDACTED_[A-Z]+(?:_\d+)?\]/g;
 
 /** Consistent pseudonyms: the same value always maps to the same numbered token. */
 class Pseudonyms {
@@ -67,6 +171,7 @@ class Pseudonyms {
     paths: 0,
     domains: 0,
     sources: 0,
+    secrets: 0,
   };
 
   token(category: RedactionCategory, value: string): string {
@@ -80,7 +185,8 @@ class Pseudonyms {
   }
 }
 
-type Context = { names: Pseudonyms; summary: RedactionSummary; known: KnownMatcher | null };
+type FieldLookup = (key: string) => RedactionCategory | null;
+type Context = { category: FieldLookup; names: Pseudonyms; summary: RedactionSummary; known: KnownMatcher | null };
 
 function increment(summary: RedactionSummary, category: RedactionCategory): void {
   summary[category] += 1;
@@ -89,7 +195,7 @@ function increment(summary: RedactionSummary, category: RedactionCategory): void
 
 export function fieldCategory(key: string): RedactionCategory | null {
   if (EMAIL_KEY_RE.test(key)) return "emails";
-  if (IDENTITY_KEY_RE.test(key)) return "identities";
+  if (SID_KEY_RE.test(key) || IDENTITY_KEY_RE.test(key)) return "identities";
   if (DOMAIN_KEY_RE.test(key)) return "domains";
   if (HOST_KEY_RE.test(key)) return "hosts";
   if (PATH_KEY_RE.test(key)) return "paths";
@@ -107,38 +213,100 @@ function escapeRegExp(value: string): string {
  * alternation once per redaction run replaces the previous per-string,
  * per-value RegExp construction that made redaction quadratic.
  */
-type KnownMatcher = { pattern: RegExp; byValue: Map<string, KnownValue> };
+type KnownMatcher = {
+  pattern: RegExp | null;
+  byValue: Map<string, KnownValue>;
+  /** Long values such as command lines, by their first characters: a pattern of them all would be megabytes. */
+  long: Map<string, string[]>;
+};
+const LONG_VALUE_CHARS = 32;
+const VALUE_START_RE = /(?<![\p{L}\p{N}])\S/gu;
 
-function collectKnownValues(source: Analysis): KnownMatcher | null {
+/** Names inside a combined value: PC.corp.example → PC, DOMAIN\user and user@domain → both parts. */
+function* partsOf({ value, category }: KnownValue): Generator<[string, KnownValue]> {
+  if (category === "hosts") {
+    const name = value.replace(/^\\+/, "");
+    yield [name, { value, category }];
+    const label = name.split(".")[0];
+    if (label !== name && /\D/.test(label)) yield [label, { value, category }];
+  } else if (category === "identities" || category === "emails") {
+    const account = /^([^\\@]+)\\([^\\@]+)$/.exec(value);
+    const address = /^([^\\@]+)@([^\\@]+)$/.exec(value);
+    const [user, domain] = account ? [account[2], account[1]] : address ? [address[1], address[2]] : [];
+    if (user) yield [user, { value: user, category: "identities" }];
+    if (domain) yield [domain, { value: domain, category: "domains" }];
+  }
+}
+
+function collectKnownValues(source: Analysis, lookup: FieldLookup): KnownMatcher | null {
   const byValue = new Map<string, KnownValue>();
-  const add = (value: string, category: RedactionCategory) => {
+  const add = (value: string, category: RedactionCategory, known?: KnownValue) => {
     const candidate = value.trim();
-    if (candidate.length < 2 || REPLACEMENT_RE.test(candidate)) return;
+    if (candidate.length < 2 || REPLACEMENT_RE.test(candidate) || /^\d{1,4}$/.test(candidate)) return;
     const key = candidate.toLocaleLowerCase();
-    if (!byValue.has(key)) byValue.set(key, { value: candidate, category });
+    if (!EVERYDAY_WORDS.has(key) && !byValue.has(key)) byValue.set(key, known ?? { value: candidate, category });
+  };
+  const addProfiles = (text: string) => {
+    for (const [, windows, unix] of text.matchAll(PROFILE_FOLDER_RE)) {
+      const name = (windows ?? unix).trim();
+      if (!SHARED_PROFILES.has(name.toLowerCase())) add(name, "identities");
+    }
   };
   for (const event of source.events) {
     add(event.computer ?? "", "hosts");
+    addProfiles(event.summary);
+    const positional = POSITIONAL_FIELDS.get(`${event.provider.toLowerCase()} ${event.event_id}`);
     for (const [key, value] of Object.entries(event.fields ?? {})) {
-      const category = fieldCategory(key);
+      const category = lookup(key) ?? positional?.[key.slice(key.lastIndexOf(".") + 1)];
       if (category) add(value, category);
+      addProfiles(value);
     }
   }
+  for (const item of [...byValue.values()]) for (const [part, known] of partsOf(item)) add(part, known.category, known);
   if (!byValue.size) return null;
-  const alternatives = [...byValue.values()]
-    .map((item) => item.value)
-    .sort((a, b) => b.length - a.length)
-    .map(escapeRegExp);
-  return { pattern: new RegExp(`(?<![A-Za-z0-9_])(?:${alternatives.join("|")})(?![A-Za-z0-9_])`, "gi"), byValue };
+  const values = [...byValue.keys()].sort((a, b) => b.length - a.length);
+  const long: KnownMatcher["long"] = new Map();
+  for (const value of values) {
+    if (value.length < LONG_VALUE_CHARS) break;
+    const start = value.slice(0, LONG_VALUE_CHARS);
+    const group = long.get(start);
+    if (group) group.push(value);
+    else long.set(start, [value]);
+  }
+  const alternatives = values.filter((value) => value.length < LONG_VALUE_CHARS).map(escapeRegExp);
+  // Earlier replacements match first, so a computer called HOST cannot damage [REDACTED_HOST_1].
+  const pattern = `\\[REDACTED_[A-Z]+(?:_\\d+)?\\]|(?<![\\p{L}\\p{N}])(?:${alternatives.join("|")})(?![\\p{L}\\p{N}])`;
+  return { pattern: alternatives.length ? new RegExp(pattern, "giu") : null, byValue, long };
+}
+
+function replaceLongValues(value: string, context: Context, { long, byValue }: KnownMatcher): string {
+  const folded = value.toLocaleLowerCase();
+  if (value.length < LONG_VALUE_CHARS || !long.size || folded.length !== value.length) return value;
+  let result = "";
+  let done = 0;
+  for (const { index } of value.matchAll(VALUE_START_RE)) {
+    if (index < done) continue;
+    const found = long
+      .get(folded.slice(index, index + LONG_VALUE_CHARS))
+      ?.find((known) => folded.startsWith(known, index) && !/^[\p{L}\p{N}]/u.test(value.slice(index + known.length)));
+    const item = found && byValue.get(found);
+    if (!item) continue;
+    increment(context.summary, item.category);
+    result += value.slice(done, index) + context.names.token(item.category, item.value);
+    done = index + found.length;
+  }
+  return result + value.slice(done);
 }
 
 function replaceKnownValues(value: string, context: Context): string {
   if (!context.known) return value;
   const { pattern, byValue } = context.known;
+  if (!pattern) return value;
   pattern.lastIndex = 0;
   return value.replace(pattern, (match) => {
-    const item = byValue.get(match.toLocaleLowerCase());
-    if (!item) return match;
+    if (match.startsWith("[REDACTED_")) return match;
+    // The pattern folds case slightly wider than toLocaleLowerCase; such a match is masked too.
+    const item = byValue.get(match.toLocaleLowerCase()) ?? { value: match, category: "identities" as const };
     increment(context.summary, item.category);
     return context.names.token(item.category, item.value);
   });
@@ -180,45 +348,72 @@ function replacePattern(
 }
 
 function redactPaths(value: string, context: Context): string {
-  const next = value.replace(QUOTED_PATH_RE, (match: string, _quote: string, _root: string, path: string) => {
+  let next = value.replace(QUOTED_PATH_RE, (match: string, _quote: string, _root: string, path: string) => {
     if (!path) return match;
     increment(context.summary, "paths");
     return context.names.token("paths", path);
   });
-  return next.replace(UNQUOTED_PATH_RE, (match: string) => {
+  next = next.replace(UNQUOTED_PATH_RE, (match: string) => {
+    const path = match.trimEnd();
     increment(context.summary, "paths");
-    return context.names.token("paths", match);
+    return context.names.token("paths", path) + match.slice(path.length);
   });
+  next = replacePattern(next, HOME_PATH_RE, "paths", context);
+  return replacePattern(next, UNC_HOST_RE, "hosts", context);
+}
+
+function redactSecrets(value: string, context: Context): string {
+  return SECRET_RES.reduce(
+    (text, pattern) =>
+      text.replace(pattern, (match: string, lead: string, secret: string) => {
+        if (REPLACEMENT_RE.test(secret)) return match;
+        increment(context.summary, "secrets");
+        return lead + context.names.token("secrets", secret);
+      }),
+    value,
+  );
 }
 
 function redactText(value: string, context: Context): string {
   if (!value) return value;
-  let next = redactPaths(value, context);
-  next = replacePattern(next, EMAIL_RE, "emails", context);
-  next = replacePattern(next, DOMAIN_IDENTITY_RE, "identities", context);
-  next = replacePattern(next, SID_RE, "identities", context);
-  next = replacePattern(next, MACHINE_ACCOUNT_RE, "identities", context);
-  next = replacePattern(next, IPV4_MAPPED_IPV6_RE, "ips", context, isValidIpv6);
-  next = replacePattern(next, IPV4_RE, "ips", context, isValidIpv4);
-  next = replacePattern(next, IPV6_RE, "ips", context, isValidIpv6);
+  // Every pattern below has a required literal. Skip scans that cannot match.
+  let next = context.known ? replaceLongValues(value, context, context.known) : value;
+  if (next.includes("://")) next = replacePattern(next, URL_LOGIN_RE, "secrets", context);
+  if (SECRET_HINT_RE.test(next)) next = redactSecrets(next, context);
+  if (next.includes("\\") || next.includes("/")) next = redactPaths(next, context);
+  if (next.includes("@")) next = replacePattern(next, EMAIL_RE, "emails", context);
+  if (next.includes("\\")) next = replacePattern(next, DOMAIN_IDENTITY_RE, "identities", context);
+  if (next.includes("-")) next = replacePattern(next, SID_RE, "identities", context);
+  if (next.includes("$")) next = replacePattern(next, MACHINE_ACCOUNT_RE, "identities", context);
+  if (next.includes("-") || next.includes(":")) next = replacePattern(next, MAC_RE, "hosts", context);
+  if (next.includes(":") && next.includes("."))
+    next = replacePattern(next, IPV4_MAPPED_IPV6_RE, "ips", context, isValidIpv6);
+  if (next.includes(".")) next = replacePattern(next, IPV4_RE, "ips", context, isValidIpv4);
+  if (next.includes(":")) next = replacePattern(next, IPV6_RE, "ips", context, isValidIpv6);
   next = replaceKnownValues(next, context);
-  return replacePattern(next, FQDN_RE, "domains", context);
+  if (!next.includes(".")) return next;
+  next = replacePattern(next, FQDN_RE, "domains", context);
+  return replacePattern(next, TWO_LABEL_HOST_RE, "domains", context);
 }
 
-function redactField(key: string, value: string, context: Context, untouched: Set<string>): string {
-  const category = fieldCategory(key);
+type Remaining = { untouched: Set<string>; partly: Set<string> };
+
+function redactField(key: string, value: string, context: Context, remaining: Remaining): string {
+  const category = context.category(key);
   if (category && value) {
     increment(context.summary, category);
     return context.names.token(category, value);
   }
   const next = redactText(value, context);
-  if (value && next === value && !PATTERNED_RE.test(value)) untouched.add(key);
+  if (next !== value) {
+    if (/[\p{L}\p{N}]/u.test(next.replace(ALL_REPLACEMENTS_RE, ""))) remaining.partly.add(key);
+  } else if (value && !PATTERNED_RE.test(value)) remaining.untouched.add(key);
   return next;
 }
 
-function redactEvent(event: EventItem, context: Context, untouched: Set<string>): EventItem {
+function redactEvent(event: EventItem, context: Context, remaining: Remaining): EventItem {
   const fields = Object.fromEntries(
-    Object.entries(event.fields ?? {}).map(([key, value]) => [key, redactField(key, value, context, untouched)]),
+    Object.entries(event.fields ?? {}).map(([key, value]) => [key, redactField(key, value, context, remaining)]),
   );
   let computer = event.computer ?? "";
   if (computer) {
@@ -236,7 +431,10 @@ function redactCampaign(campaign: Campaign, context: Context): Campaign {
   };
 }
 
-export function redactAnalysis(source: Analysis): RedactionResult {
+/** Reports progress as (events done, events total), at most every 2,000 events. */
+export type RedactionProgress = (done: number, total: number) => void;
+
+export function redactAnalysis(source: Analysis, onProgress?: RedactionProgress): RedactionResult {
   const names = new Pseudonyms();
   const summary: RedactionSummary = {
     hosts: 0,
@@ -246,23 +444,44 @@ export function redactAnalysis(source: Analysis): RedactionResult {
     paths: 0,
     domains: 0,
     sources: source.source ? 1 : 0,
+    secrets: 0,
     total: source.source ? 1 : 0,
     untouchedFieldKeys: [],
     untouchedFieldCount: 0,
+    partlyMaskedFieldKeys: [],
+    partlyMaskedFieldCount: 0,
     distinct: names.distinct,
   };
-  const context: Context = { names, summary, known: collectKnownValues(source) };
-  const untouched = new Set<string>();
-  const events = source.events.map((event) => redactEvent(event, context, untouched));
+  // Field names repeat across records. Keep this cache local to the investigation.
+  const categories = new Map<string, RedactionCategory | null>();
+  const category: FieldLookup = (key) => {
+    const existing = categories.get(key);
+    if (existing !== undefined) return existing;
+    const value = fieldCategory(key);
+    categories.set(key, value);
+    return value;
+  };
+  const context: Context = { category, names, summary, known: collectKnownValues(source, category) };
+  const remaining: Remaining = { untouched: new Set(), partly: new Set() };
+  const total = source.events.length;
+  const events = source.events.map((event, index) => {
+    if (onProgress && index % 2_000 === 0) onProgress(index, total);
+    return redactEvent(event, context, remaining);
+  });
+  onProgress?.(total, total);
   const incidents = source.incidents.map((incident) => ({
     ...incident,
     title: redactText(incident.title, context),
     reasons: incident.reasons.map((reason) => redactText(reason, context)),
   }));
   const campaigns = source.campaigns?.map((campaign) => redactCampaign(campaign, context));
-  summary.untouchedFieldKeys = [...untouched].sort((a, b) => a.localeCompare(b)).slice(0, MAX_UNTOUCHED_KEYS);
-  summary.untouchedFieldCount = untouched.size;
-  summary.distinct = { ...names.distinct };
+  const listed = (keys: Set<string>) => [...keys].sort((a, b) => a.localeCompare(b)).slice(0, MAX_UNTOUCHED_KEYS);
+  summary.untouchedFieldKeys = listed(remaining.untouched);
+  summary.untouchedFieldCount = remaining.untouched.size;
+  summary.partlyMaskedFieldKeys = listed(remaining.partly);
+  summary.partlyMaskedFieldCount = remaining.partly.size;
+  // The source file name is masked once, outside the numbered pseudonyms; it is still one distinct value.
+  summary.distinct = { ...names.distinct, sources: names.distinct.sources + (source.source ? 1 : 0) };
   return {
     analysis: { ...source, source: "[REDACTED_SOURCE].evtx", events, incidents, ...(campaigns ? { campaigns } : {}) },
     summary,

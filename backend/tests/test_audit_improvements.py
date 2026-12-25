@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 
-from app import main
+from app import analysis, main
 from app.correlate import MAX_TITLE_CHARS, correlate, correlate_with_campaigns
 from app.models import NormalizedEvent, ParseIssue
 from app.normalize import normalize_record
@@ -221,7 +221,7 @@ def test_correlation_of_large_inputs_stays_within_budget():
 
 
 def _parse_with_issues(issue_count: int):
-    def fake(_data) -> ParseResult:
+    def fake(_data, **_options) -> ParseResult:
         events = [event("1", 0, provider="Test", event_id=1000, channel="Application", level="error")]
         issues = [ParseIssue(code="invalid_timestamp", message="synthetic", record_id=index) for index in range(issue_count)]
         return ParseResult(events=events, issues=issues, truncated=False, duration_ms=1)
@@ -230,7 +230,7 @@ def _parse_with_issues(issue_count: int):
 
 
 def test_analysis_reports_source_sha256_and_size(monkeypatch):
-    monkeypatch.setattr(main, "parse_evtx_bytes", _parse_with_issues(0))
+    monkeypatch.setattr(analysis, "parse_evtx_source", _parse_with_issues(0))
     payload = b"synthetic-evtx-bytes"
     response = request("POST", "/api/analyze", files={"file": ("sample.evtx", payload, "application/octet-stream")})
     assert response.status_code == 200
@@ -244,25 +244,25 @@ def test_demo_has_no_source_integrity_claim_and_returns_campaign_list():
 
 
 def test_parse_issue_list_is_bounded_with_counts(monkeypatch):
-    monkeypatch.setattr(main, "parse_evtx_bytes", _parse_with_issues(main.MAX_REPORTED_ISSUES + 50))
+    monkeypatch.setattr(analysis, "parse_evtx_source", _parse_with_issues(analysis.MAX_REPORTED_ISSUES + 50))
     response = request("POST", "/api/analyze", files={"file": ("sample.evtx", b"x", "application/octet-stream")})
     parse = response.json()["parse"]
-    assert parse["issue_count"] == main.MAX_REPORTED_ISSUES + 50
-    assert len(parse["issues"]) == main.MAX_REPORTED_ISSUES
+    assert parse["issue_count"] == analysis.MAX_REPORTED_ISSUES + 50
+    assert len(parse["issues"]) == analysis.MAX_REPORTED_ISSUES
     assert parse["issues_truncated"] is True
-    assert parse["issue_counts"] == {"invalid_timestamp": main.MAX_REPORTED_ISSUES + 50}
+    assert parse["issue_counts"] == {"invalid_timestamp": analysis.MAX_REPORTED_ISSUES + 50}
 
 
 def test_parsing_and_correlation_run_off_the_event_loop(monkeypatch):
     threads: list[int] = []
-    original = main.correlate_with_campaigns
+    original = analysis.correlate_with_campaigns
 
     def recording(events):
         threads.append(threading.get_ident())
         return original(events)
 
-    monkeypatch.setattr(main, "parse_evtx_bytes", _parse_with_issues(0))
-    monkeypatch.setattr(main, "correlate_with_campaigns", recording)
+    monkeypatch.setattr(analysis, "parse_evtx_source", _parse_with_issues(0))
+    monkeypatch.setattr(analysis, "correlate_with_campaigns", recording)
     loop_thread: list[int] = []
 
     async def send() -> httpx.Response:
@@ -276,10 +276,10 @@ def test_parsing_and_correlation_run_off_the_event_loop(monkeypatch):
 
 
 def test_full_admission_rejects_before_reading_the_upload(monkeypatch):
-    def must_not_parse(_data):
+    def must_not_parse(_data, **_options):
         raise AssertionError("parser must not run when admission is full")
 
-    monkeypatch.setattr(main, "parse_evtx_bytes", must_not_parse)
+    monkeypatch.setattr(analysis, "parse_evtx_source", must_not_parse)
     monkeypatch.setattr(main, "_parse_inflight", main.PARSE_CONCURRENCY + main.PARSE_QUEUE_LIMIT)
     response = request("POST", "/api/analyze", files={"file": ("a.evtx", b"x", "application/octet-stream")})
     assert response.status_code == 503

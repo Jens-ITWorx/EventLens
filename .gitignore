@@ -4,9 +4,23 @@ __pycache__/
 .venv/
 node_modules/
 dist/
+backend/native/target/
 coverage/
 frontend/test-results/
 frontend/playwright-report/
 .env
 *.log
 .DS_Store
+
+# Local tooling and secrets
+.env.*
+!.env.example
+*.pem
+*.key
+.vscode/
+.idea/
+.claude/
+.codex/
+.playwright-mcp/
+AGENTS.md
+CLAUDE.md

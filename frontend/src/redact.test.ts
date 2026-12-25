@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { redactAnalysis } from "./redact";
+import { redactAnalysis, redactionTiles } from "./redact";
 import type { Analysis } from "./types";
 
 const source: Analysis = {
@@ -128,5 +128,43 @@ describe("redaction", () => {
     const result = redactAnalysis(sourceField);
     expect(result.analysis.events[0].summary).toMatch(/\[REDACTED_SOURCE_\d+\]/);
     expect(result.summary.sources).toBeGreaterThan(1);
+  });
+});
+
+describe("redactionTiles", () => {
+  it("leads with distinct masked values and keeps occurrences as detail", () => {
+    const { summary } = redactAnalysis({
+      ...source,
+      events: [source.events[0], { ...source.events[0], id: "2" }],
+    });
+    const tiles = redactionTiles(summary);
+    // Each address is mentioned in both events: the tile counts addresses, the detail counts replacements.
+    expect(summary.ips).toBeGreaterThan(summary.distinct.ips);
+    expect(tiles.find((tile) => tile.category === "ips")).toEqual({
+      category: "ips",
+      count: summary.distinct.ips,
+      label: summary.distinct.ips === 1 ? "IP address" : "IP addresses",
+      detail: `${summary.ips} replacements`,
+    });
+    expect(tiles[0]).toEqual({ category: "total", count: summary.total, label: "replacements in total", detail: "" });
+  });
+
+  it("uses singular labels for single values and occurrences", () => {
+    const { summary } = redactAnalysis({ ...source, incidents: [] });
+    const tiles = redactionTiles({ ...summary, hosts: 1, distinct: { ...summary.distinct, hosts: 1 } });
+    expect(tiles.find((tile) => tile.category === "hosts")).toEqual({
+      category: "hosts",
+      count: 1,
+      label: "host",
+      detail: "1 replacement",
+    });
+  });
+
+  it("counts the masked source file name as a distinct value", () => {
+    const { summary } = redactAnalysis(source);
+    expect(redactionTiles(summary).find((tile) => tile.category === "sources")).toMatchObject({
+      count: summary.sources,
+      label: "source name",
+    });
   });
 });

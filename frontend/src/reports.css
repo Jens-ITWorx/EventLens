@@ -1,0 +1,496 @@
+/* ── Reports: what would leave the building, then what it is based on ── */
+.export-readiness {
+  margin-bottom: 20px;
+}
+.export-readiness > svg {
+  display: none;
+}
+.export-readiness strong {
+  display: block;
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: -0.022em;
+  line-height: 1.2;
+}
+.export-readiness.partial strong {
+  color: var(--fault);
+}
+.export-readiness span {
+  display: block;
+  max-width: 70ch;
+  margin-top: 4px;
+  color: var(--ink-2);
+}
+.report-jump {
+  display: none;
+}
+.report-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+.report-column,
+.settings-preferences {
+  display: grid;
+  gap: 14px;
+  min-width: 0;
+}
+.report-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  padding: 18px 20px 20px;
+}
+.report-card h2 {
+  font-size: 16px;
+}
+.report-card > p {
+  max-width: 72ch;
+  color: var(--ink-2);
+}
+.source-hash code {
+  font-size: 12.5px;
+}
+.source-hash small {
+  display: block;
+  color: var(--ink-3);
+}
+.completeness-summary strong {
+  display: block;
+}
+.completeness-summary span {
+  color: var(--ink-2);
+}
+.report-card > .warning-copy {
+  color: var(--fault);
+  font-weight: 560;
+}
+.issue-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+}
+.issue-counts span {
+  display: inline-flex;
+  gap: 8px;
+}
+.issue-list {
+  display: grid;
+  max-height: 220px;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+.issue-list li {
+  display: grid;
+  gap: 2px;
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+  color: var(--ink-2);
+}
+.issue-list code {
+  color: var(--ink);
+}
+.redaction-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--line);
+}
+.redaction-stats span {
+  display: grid;
+  gap: 2px;
+  padding: 11px 14px 12px;
+  background: var(--sheet);
+  color: var(--ink-3);
+  font-size: 13px;
+}
+.redaction-stats strong {
+  color: var(--ink);
+  font-size: 22px;
+  font-weight: 560;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+.raw-export-warning,
+.redaction-pending {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius);
+  background: var(--sheet-2);
+}
+.raw-export-warning {
+  flex-wrap: nowrap;
+  color: var(--fault);
+  font-weight: 560;
+}
+.redaction-meter {
+  flex-basis: 100%;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+  overflow: hidden;
+}
+.redaction-meter i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 240ms var(--ease);
+}
+.untouched-fields {
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.untouched-fields ul {
+  margin: 8px 0 0;
+  padding-left: 18px;
+}
+.untouched-fields > :is(p, dl) {
+  margin-top: 8px;
+}
+.report-choice {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  color: var(--ink-2);
+}
+details .report-choice {
+  margin-top: 10px;
+}
+.report-card .report-size strong {
+  color: var(--ink);
+}
+.export-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+}
+.export-actions:has(.primary-button) {
+  gap: 8px;
+}
+.export-actions .primary-button,
+.export-actions .secondary-button {
+  height: 38px;
+  padding: 0 16px;
+}
+.report-compare {
+  justify-content: space-between;
+  margin: 10px 0;
+}
+.report-source {
+  width: 100%;
+  max-height: 42vh;
+  margin: 10px 0 0;
+  padding: 12px;
+  overflow: auto;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--sheet-2);
+  font: 13px/1.6 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.report-original {
+  margin-top: 10px;
+}
+:is(.report-preview, .report-feedback) {
+  animation: settle 180ms var(--ease);
+}
+
+/* ── Settings ── */
+.settings-header-status {
+  display: flex;
+  flex-wrap: wrap;
+  color: var(--ink-2);
+}
+.settings-saved-automatically {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.settings-saved-automatically svg {
+  width: 16px;
+  height: 16px;
+}
+.settings-save-feedback:not(:empty) {
+  margin-left: 14px;
+}
+.settings-save-feedback {
+  color: var(--ink);
+  font-weight: 600;
+}
+.settings-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.7fr) minmax(280px, 1fr);
+  gap: 14px;
+  align-items: start;
+}
+.settings-section,
+.settings-privacy-panel {
+  padding: 18px 20px 20px;
+}
+:is(.settings-section, .settings-privacy-panel) > header {
+  margin-bottom: 16px;
+}
+:is(.settings-section, .settings-privacy-panel) > header > svg {
+  display: none;
+}
+:is(.settings-section, .settings-privacy-panel) h2 {
+  font-size: 16px;
+}
+.settings-section header p {
+  margin-top: 3px;
+  color: var(--ink-2);
+}
+.settings-section fieldset {
+  margin: 0 0 16px;
+  padding: 0;
+  border: 0;
+}
+.settings-section legend {
+  margin-bottom: 8px;
+  padding: 0;
+  font-weight: 580;
+}
+.preference-option-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.preference-option {
+  display: flex;
+  gap: 11px;
+  padding: 12px 14px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+.preference-option:hover {
+  border-color: var(--line-3);
+}
+.preference-option.selected {
+  border-color: var(--accent);
+  background: var(--accent-wash);
+}
+.preference-option:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.preference-option-indicator {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  border: 1.5px solid var(--line-3);
+  border-radius: 50%;
+}
+.selected .preference-option-indicator {
+  border: 5px solid var(--accent);
+  background: var(--sheet);
+}
+:is(.preference-option, .preference-row) :is(strong, small) {
+  display: block;
+}
+:is(.preference-option, .preference-row) small {
+  color: var(--ink-3);
+  font-size: 13px;
+}
+.settings-example {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 20px;
+  padding: 8px 14px;
+  border-radius: var(--radius);
+  background: var(--sheet-2);
+}
+.settings-example .mono {
+  font-family: inherit;
+  font-size: inherit;
+}
+.preference-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 210px;
+  gap: 20px;
+  align-items: center;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.preference-switch-row {
+  cursor: pointer;
+}
+.preference-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  justify-self: end;
+}
+.preference-switch b {
+  width: 24px;
+  font-weight: 460;
+}
+.settings-privacy-panel {
+  display: grid;
+  justify-items: start;
+  gap: 16px;
+}
+.settings-privacy-panel > header {
+  margin: 0;
+}
+.privacy-lead {
+  font-size: 15px;
+  font-weight: 560;
+  line-height: 1.35;
+}
+.processing-note {
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.privacy-facts {
+  display: grid;
+  gap: 14px;
+  width: 100%;
+}
+.privacy-facts section {
+  display: grid;
+  gap: 3px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.privacy-facts ul {
+  margin: 0;
+  padding-left: 18px;
+}
+.settings-technical-details p {
+  margin: 6px 0 4px;
+  color: var(--ink-2);
+}
+
+@media (max-width: 980px) {
+  :is(.report-grid, .settings-layout) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .report-jump {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 18px;
+    margin-bottom: 14px;
+  }
+  .report-jump button {
+    min-height: 38px;
+  }
+  :is(#report-mask, #report-scope) {
+    scroll-margin-block: 120px;
+  }
+}
+@media (max-width: 760px) {
+  :is(.report-card, .settings-section, .settings-privacy-panel) {
+    padding: 16px;
+  }
+  .redaction-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .export-actions .primary-button,
+  .export-actions .secondary-button {
+    flex: 1;
+  }
+  .preference-option-grid,
+  .preference-row:not(.preference-switch-row) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .preference-switch-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .report-facts > div {
+    grid-template-columns: 110px minmax(0, 1fr);
+  }
+}
+
+/* Counts lead with distinct masked values; how often they were replaced is secondary. */
+.redaction-stats small {
+  color: var(--ink-3);
+  font-size: 12px;
+}
+/* Fields that leave the export unchanged are a privacy risk: visible before export, not folded away. */
+.unmasked-warning {
+  display: flex;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid color-mix(in oklab, var(--medium) 55%, transparent);
+  border-radius: var(--radius);
+  background: color-mix(in oklab, var(--medium) 10%, var(--sheet));
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.unmasked-warning > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  color: var(--medium-text);
+}
+.unmasked-warning strong {
+  color: var(--ink);
+  font-weight: 560;
+}
+.unmasked-warning p {
+  margin: 4px 0 0;
+}
+.unmasked-warning ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+/* The metadata column follows the reader down a long redaction review instead of leaving a gap. */
+@media (min-width: 900px) {
+  .report-side {
+    position: sticky;
+    top: 60px;
+  }
+}
+.report-compare-table {
+  width: 100%;
+  margin-top: 10px;
+  border-collapse: collapse;
+  font-size: 13px;
+  table-layout: fixed;
+}
+.report-compare-table :is(th, td) {
+  padding: 7px 10px 7px 0;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.report-compare-table thead th {
+  color: var(--ink-3);
+  font-weight: 500;
+}
+.report-compare-table tbody th {
+  width: 30%;
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 420;
+}
+.report-compare-table td {
+  color: var(--ink);
+}
+.report-compare-table tr.changed td:first-of-type {
+  color: var(--accent);
+}
+.report-original-toggle {
+  margin-top: 10px;
+}

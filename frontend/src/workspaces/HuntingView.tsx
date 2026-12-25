@@ -1,15 +1,28 @@
-import { useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Analysis, EventItem, Incident } from "../types";
 
-export const HUNTING_PAGE_SIZE = 200;
 import { CATEGORIES, LEVELS, WINDOWS, type HuntingState, type InspectorTab, type TimestampDisplay } from "../app/model";
-import { formatClock, formatDate, levelLabel } from "../app/format";
+import { formatDate, formatDateTime, levelLabel, zoneLabel } from "../app/format";
+import { fieldSearchSuggestion } from "../app/huntQuery";
 import { Icon } from "../components/icons";
+import { useListKeys } from "../components/listKeys";
+import { SplitHandle } from "../components/SplitHandle";
 import { EmptyState, WorkspaceHeader } from "../components/states";
-import { EvidenceInspector } from "../components/timeline";
+import {
+  ActiveFilters,
+  AuditOutcome,
+  BookmarkFilter,
+  EvidenceInspector,
+  OutcomeFilter,
+  evidenceChips,
+  evidenceTime,
+} from "../components/timeline";
 
 export function HuntingView({
   data,
+  bookmarks,
+  onBookmark,
+  onSearchValue,
   anchorCandidate,
   state,
   providers,
@@ -29,6 +42,9 @@ export function HuntingView({
   onDemo,
 }: {
   data: Analysis | null;
+  bookmarks: Set<string>;
+  onBookmark: (id: string) => void;
+  onSearchValue: (value: string) => void;
   anchorCandidate: string | null;
   state: HuntingState;
   providers: string[];
@@ -47,36 +63,49 @@ export function HuntingView({
   onOpenFile: () => void;
   onDemo: () => void;
 }) {
-  // Results are rendered in pages so a broad query over 100,000 events does not create 100,000 DOM rows.
-  const [page, setPage] = useState({ results, limit: HUNTING_PAGE_SIZE });
-  const limit = page.results === results ? page.limit : HUNTING_PAGE_SIZE;
+  const [expanded, setExpanded] = useState(false);
+  // Results from different days must not look alike: the date leads the time once the set spans days.
+  const multiDay = useMemo(() => {
+    let min = Infinity;
+    let max = -Infinity;
+    for (const event of results) {
+      const time = event.timestamp ? Date.parse(event.timestamp) : NaN;
+      if (!Number.isFinite(time)) continue;
+      if (time < min) min = time;
+      if (time > max) max = time;
+    }
+    return (
+      Number.isFinite(min) &&
+      formatDate(new Date(min).toISOString(), timestampDisplay) !==
+        formatDate(new Date(max).toISOString(), timestampDisplay)
+    );
+  }, [results, timestampDisplay]);
   if (!data)
     return (
       <>
         <WorkspaceHeader
-          eyebrow="Exploration"
           title="Hunting"
           description="Search the loaded normalized event set with compact investigative facets."
         />
         <EmptyState onOpen={onOpenFile} onDemo={onDemo} />
       </>
     );
-  const selectedIndex = selected ? results.indexOf(selected) : -1;
-  const shown = results.slice(0, Math.max(limit, selectedIndex + 1));
-  const active = Boolean(
-    state.search ||
-      state.eventId ||
-      state.provider ||
-      state.category ||
-      state.level ||
-      state.computer ||
-      state.windowMinutes ||
-      state.incidentOnly,
-  );
+  const chips = evidenceChips(state, timestampDisplay, onChange);
+  if (state.fieldName || state.fieldValue)
+    chips.push({
+      label: "Field: " + (state.fieldName || "Any") + " · " + (state.fieldValue || "Any value"),
+      clear: () => onChange({ fieldName: "", fieldValue: "" }),
+    });
+  for (const name of state.additionalProviders)
+    chips.push({
+      label: "Also: " + name,
+      clear: () => onChange({ additionalProviders: state.additionalProviders.filter((p) => p !== name) }),
+    });
+  const active = chips.length > 0;
+  const suggestion = results.length ? null : fieldSearchSuggestion(state.search);
   return (
     <>
       <WorkspaceHeader
-        eyebrow="Exploration"
         title="Hunting"
         description="Combine event, provider, host and severity facets to find evidence without changing the source analysis."
       />
@@ -93,18 +122,29 @@ export function HuntingView({
             />
           </label>
           <span className="result-count" role="status">
-            <strong>{results.length.toLocaleString()}</strong> of {data.events.length.toLocaleString()} matching events
+            <strong>{results.length.toLocaleString("en-US")}</strong> of {data.events.length.toLocaleString("en-US")}{" "}
+            matching events
           </span>
         </div>
-        <div className="hunting-facets">
+        <button
+          type="button"
+          className="quiet-button filters-toggle"
+          aria-controls="hunting-facets"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {expanded ? "Hide filters" : "Show filters"}
+          {!expanded && active ? " (" + chips.length + ")" : ""}
+        </button>
+        <div id="hunting-facets" className="hunting-facets" data-expanded={expanded}>
           <label>
             <span>Event ID</span>
             <input
               aria-label="Hunting event ID"
-              inputMode="numeric"
+              title="Separate multiple event IDs with commas or spaces"
               value={state.eventId}
-              onChange={(event) => onChange({ eventId: event.target.value.replace(/[^0-9]/g, "") })}
-              placeholder="4625"
+              onChange={(event) => onChange({ eventId: event.target.value.replace(/[^0-9 ,;]/g, "") })}
+              placeholder="Any ID"
             />
           </label>
           <label>
@@ -112,7 +152,12 @@ export function HuntingView({
             <select
               aria-label="Hunting provider"
               value={state.provider}
-              onChange={(event) => onChange({ provider: event.target.value })}
+              onChange={(event) =>
+                onChange({
+                  provider: event.target.value,
+                  additionalProviders: state.additionalProviders.filter((name) => name !== event.target.value),
+                })
+              }
             >
               <option value="">All providers</option>
               {providers.map((provider) => (
@@ -146,13 +191,18 @@ export function HuntingView({
               ))}
             </select>
           </label>
+          <OutcomeFilter
+            value={state.outcome}
+            label="Hunting audit outcome"
+            onChange={(outcome) => onChange({ outcome })}
+          />
           <label>
             <span>Computer / host</span>
             <input
               aria-label="Hunting computer"
               value={state.computer}
               onChange={(event) => onChange({ computer: event.target.value })}
-              placeholder="DEMO-PC"
+              placeholder="Any host"
             />
           </label>
           <label>
@@ -160,7 +210,7 @@ export function HuntingView({
             <select
               aria-label="Hunting time window"
               value={state.windowMinutes}
-              onChange={(event) => onChange({ windowMinutes: Number(event.target.value) })}
+              onChange={(event) => onChange({ windowMinutes: Number(event.target.value), range: null })}
               disabled={!state.windowAnchor && !anchorCandidate}
             >
               <option value={0}>All time</option>
@@ -171,6 +221,8 @@ export function HuntingView({
               ))}
             </select>
           </label>
+        </div>
+        <div className="filter-actions">
           <label className="toggle-control facet-toggle">
             <input
               type="checkbox"
@@ -180,70 +232,136 @@ export function HuntingView({
             <span className="toggle-track" />
             <span>Known incident evidence only</span>
           </label>
+          <BookmarkFilter
+            active={state.bookmarkedOnly}
+            count={bookmarks.size}
+            onChange={(bookmarkedOnly) => onChange({ bookmarkedOnly })}
+          />
           <button type="button" className="reset-button" onClick={onReset} disabled={!active}>
             <Icon name="reset" />
             Reset hunting
           </button>
         </div>
+        <details className="advanced-hunt">
+          <summary>Search fields and combine providers</summary>
+          <div>
+            <label>
+              Field name
+              <input
+                value={state.fieldName}
+                placeholder="e.g. TargetUserName"
+                onChange={(event) => onChange({ fieldName: event.target.value })}
+              />
+            </label>
+            <label>
+              Value contains
+              <input
+                value={state.fieldValue}
+                placeholder="Any value"
+                onChange={(event) => onChange({ fieldValue: event.target.value })}
+              />
+            </label>
+            <label>
+              Additional provider
+              <select
+                value=""
+                onChange={(event) => {
+                  if (event.target.value)
+                    onChange({ additionalProviders: [...state.additionalProviders, event.target.value] });
+                }}
+              >
+                <option value="">Add provider to selection</option>
+                {providers
+                  .filter((name) => name !== state.provider && !state.additionalProviders.includes(name))
+                  .map((name) => (
+                    <option key={name}>{name}</option>
+                  ))}
+              </select>
+            </label>
+          </div>
+        </details>
+        <ActiveFilters chips={chips} />
       </section>
       <section className="hunting-layout">
         <article className="hunting-results panel">
           <header className="panel-header">
             <div>
-              <p className="eyebrow">Normalized event set</p>
               <h2>Results</h2>
             </div>
-            <span className="panel-count">{results.length.toLocaleString()} found</span>
+            <span className="result-count result-key">
+              <i className="membership-dot known" aria-hidden="true" /> Incident evidence
+              <span aria-hidden="true">·</span> {zoneLabel(timestampDisplay)}
+            </span>
           </header>
           {results.length ? (
             <>
-              <div className="hunting-result-list" role="list">
-                {shown.map((event) => (
-                  <div role="listitem" key={event.id}>
+              <VirtualResultList
+                results={results}
+                selectedId={selected?.id ?? null}
+                onMove={onMove}
+                renderRow={(event) => (
+                  <div role="listitem" key={event.id} className="hunting-row">
                     <button
                       type="button"
                       className={`hunting-result ${selected?.id === event.id ? "active" : ""}`}
+                      aria-current={selected?.id === event.id || undefined}
                       onClick={() => onSelectEvent(event)}
                     >
-                      <span className="result-time">
-                        {formatDate(event.timestamp, timestampDisplay)}
-                        <br />
-                        {formatClock(event.timestamp, timestampDisplay)}
-                      </span>
-                      <strong>{event.event_id ?? "—"}</strong>
+                      <time className="result-time" title={formatDateTime(event.timestamp, timestampDisplay)}>
+                        {multiDay && event.timestamp ? (
+                          <small>{formatDate(event.timestamp, timestampDisplay).slice(5)}</small>
+                        ) : null}
+                        {evidenceTime(event.timestamp, timestampDisplay)}
+                      </time>
+                      <strong>
+                        {bookmarks.has(event.id) && (
+                          <span className="bookmark-marker" title="Bookmarked">
+                            ★
+                          </span>
+                        )}
+                        {event.event_id ?? "—"}
+                      </strong>
                       <span className="result-main">
                         <b>{event.provider}</b>
-                        <span>{event.summary}</span>
+                        <span>
+                          {event.outcome && <AuditOutcome outcome={event.outcome} />}
+                          {event.summary}
+                        </span>
                       </span>
-                      <span className="result-meta">
-                        {event.computer || "—"}
-                        <br />
-                        <small className={`level-text level-${event.level}`}>{levelLabel(event.level)}</small>
+                      <span className="result-meta" title={event.computer || undefined}>
+                        {["warning", "error", "critical"].includes(event.level.toLowerCase()) ? (
+                          <small className={`level-text level-${event.level.toLowerCase()}`}>
+                            {levelLabel(event.level)}
+                          </small>
+                        ) : null}
                       </span>
                       <span
                         className={`membership-dot ${incidentEventIds.has(event.id) ? "known" : ""}`}
-                        title={incidentEventIds.has(event.id) ? "Known incident evidence" : "Unlinked event"}
+                        title={
+                          incidentEventIds.has(event.id)
+                            ? "Known incident evidence — linked by a deterministic rule; not proof of causality"
+                            : "Unlinked event"
+                        }
                         aria-label={incidentEventIds.has(event.id) ? "Known incident evidence" : "Unlinked event"}
                       />
                     </button>
                   </div>
-                ))}
-              </div>
-              {results.length > shown.length ? (
-                <button
-                  type="button"
-                  className="secondary-button show-more"
-                  onClick={() => setPage({ results, limit: shown.length + HUNTING_PAGE_SIZE })}
-                >
-                  Show {Math.min(HUNTING_PAGE_SIZE, results.length - shown.length).toLocaleString()} more of{" "}
-                  {(results.length - shown.length).toLocaleString()} remaining
-                </button>
-              ) : null}
+                )}
+              />
             </>
           ) : (
             <div className="quiet-empty">
               <h3>No matching events</h3>
-              <p>Try clearing a facet or search the complete normalized dataset.</p>
+              {suggestion ? (
+                <p>
+                  Search matches text, not <code>name:value</code> syntax.{" "}
+                  <button type="button" className="text-button" onClick={() => onChange(suggestion.patch)}>
+                    {suggestion.label}
+                  </button>
+                </p>
+              ) : (
+                <p>Try clearing a facet or search the complete normalized dataset.</p>
+              )}
               {active ? (
                 <button type="button" className="text-button" onClick={onReset}>
                   Reset hunting filters
@@ -252,7 +370,12 @@ export function HuntingView({
             </div>
           )}
         </article>
+        <SplitHandle />
         <EvidenceInspector
+          bookmarks={bookmarks}
+          onBookmark={onBookmark}
+          onSearchValue={onSearchValue}
+          emptyHint={results.length ? "Select a result to inspect it." : "Adjust the search or facets to see results."}
           data={data}
           event={selected}
           visibleEvents={results}
@@ -265,10 +388,76 @@ export function HuntingView({
           onOpenTimeline={onOpenTimeline}
         />
       </section>
-      <p className="hunting-hint">
-        <Icon name="info" /> Results are local normalized evidence. A known-incident marker means the event is linked by
-        an existing deterministic rule; it does not establish causality.
-      </p>
     </>
+  );
+}
+
+/**
+ * Only the rows in view (plus a margin) are in the DOM, so a broad query over 100,000 events stays light.
+ * Rows have one fixed height, set in CSS and measured here; the selected result is kept in view.
+ */
+function VirtualResultList({
+  results,
+  selectedId,
+  onMove,
+  renderRow,
+}: {
+  results: EventItem[];
+  selectedId: string | null;
+  onMove: (delta: number) => void;
+  renderRow: (event: EventItem) => ReactNode;
+}) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [viewport, setViewport] = useState(600);
+  const [rowHeight, setRowHeight] = useState(48);
+  useLayoutEffect(() => {
+    const node = listRef.current;
+    if (!node) return;
+    const update = () => {
+      setViewport(node.clientHeight || 600);
+      const row = node.querySelector<HTMLElement>(".hunting-row");
+      if (row?.offsetHeight) setRowHeight(row.offsetHeight);
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+  // A new result set starts at the top, unless the selection (next effect) pulls it elsewhere.
+  useEffect(() => {
+    const node = listRef.current;
+    if (!node) return;
+    node.scrollTop = 0;
+    setScrollTop(0);
+  }, [results]);
+  useEffect(() => {
+    const node = listRef.current;
+    if (!node || !selectedId) return;
+    const index = results.findIndex((event) => event.id === selectedId);
+    if (index < 0) return;
+    const top = index * rowHeight;
+    if (top >= node.scrollTop && top + rowHeight <= node.scrollTop + node.clientHeight) return;
+    node.scrollTop = Math.max(0, top - node.clientHeight / 3);
+    setScrollTop(node.scrollTop);
+  }, [selectedId, results, rowHeight]);
+  useListKeys(listRef, results, selectedId, onMove);
+  const overscan = 8;
+  const first = Math.max(0, Math.floor(scrollTop / rowHeight) - overscan);
+  const last = Math.min(results.length, first + Math.ceil(viewport / rowHeight) + overscan * 2);
+  return (
+    <div
+      className="hunting-result-list"
+      role="list"
+      aria-label={`${results.length.toLocaleString("en-US")} hunting results`}
+      ref={listRef}
+      onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
+    >
+      <div style={{ height: results.length * rowHeight, position: "relative" }}>
+        <div style={{ transform: `translateY(${first * rowHeight}px)` }}>
+          {results.slice(first, last).map((event) => renderRow(event))}
+        </div>
+      </div>
+    </div>
   );
 }

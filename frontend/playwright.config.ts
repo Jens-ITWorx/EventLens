@@ -1,30 +1,32 @@
 import { defineConfig } from "@playwright/test";
 
+const port = Number(process.env.EVENTLENS_E2E_PORT ?? 4173);
+if (!(Number.isInteger(port) && port > 0 && port <= 65535)) throw new Error("Invalid EventLens test port");
+const baseURL = "http://127.0.0.1:" + port;
+
 export default defineConfig({
   testDir: "./e2e",
   fullyParallel: false,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 1 : 0,
+  // The CI runner sees every core of its shared host; half of those would start 10 browsers at once.
+  workers: process.env.CI ? 4 : undefined,
   reporter: process.env.CI ? "line" : "list",
   use: {
-    baseURL: "http://127.0.0.1:4173",
+    baseURL,
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
   },
-  webServer: [
-    {
-      command: "python -m uv run --directory backend --locked --extra dev python -m uvicorn app.main:app --host 127.0.0.1 --port 8000",
-      cwd: "..",
-      url: "http://127.0.0.1:8000/health",
-      reuseExistingServer: false,
-      timeout: 30_000,
-    },
-    {
-      command: "npm run dev -- --host 127.0.0.1 --port 4173",
-      cwd: ".",
-      url: "http://127.0.0.1:4173",
-      reuseExistingServer: false,
-      timeout: 30_000,
-    },
-  ],
+  // As in production: the backend serves the built frontend from one origin, with its own security headers.
+  // `npm run test:e2e` builds first; a dev server would also test Vite's on-demand compilation.
+  webServer: {
+    command:
+      "python -m uv run --directory backend --locked --extra dev python -m uvicorn app.main:app --host 127.0.0.1 --port " +
+      port,
+    env: { EVENTLENS_FRONTEND_DIR: "../frontend/dist" },
+    cwd: "..",
+    url: baseURL + "/health",
+    reuseExistingServer: false,
+    timeout: 120_000,
+  },
 });

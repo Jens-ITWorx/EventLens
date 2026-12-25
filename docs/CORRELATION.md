@@ -14,7 +14,10 @@ Every incident carries a stable `rule_id`, bounded total time window, explicit p
 ## Rules and boundaries
 
 - `windows.audit.log-cleared` — EventLog 1102 (Security audit log cleared) from the Security channel or EventLog 104 (an event log was cleared) from the System channel, in a bounded 300-second window per known host. Severity `critical`: records from before the clear may be missing. The reason states only what the record says about who cleared it.
-- `windows.crash.application-report` — Application Error 1000 and/or Windows Error Reporting 1001 from the exact Application provider/channel within 120 seconds, grouped by known host/process. The word “sequence” is reserved for evidence containing both records.
+- `windows.crash.application-report` — Application Error 1000 and/or Windows Error Reporting 1001 from the exact Application provider/channel within 120 seconds, grouped by known host/process. The word “sequence” is reserved for evidence containing both records. Windows Error Reporting also files reports that are not crashes (updates, installations, telemetry); only application-crash report types count, and the title names the program.
+- `windows.application.hang` — Application Hang 1002 and Windows Error Reporting hang reports, grouped by known host/process. Severity `warning`.
+- `windows.system.bugcheck` — a stop error (blue screen): WER-SystemErrorReporting 1001 or a Windows Error Reporting `BlueScreen` report, grouped by known host. Severity `critical`; the title shows the stop code when the record has one.
+- `windows.system.live-kernel` — Windows Error Reporting `LiveKernelEvent` reports: Windows recorded a kernel or driver problem and kept running. Severity `warning`.
 - `windows.service.failure` — abnormal Service Control Manager 7023/7024/7031/7034 events from the System channel within 120 seconds, grouped by known host/service.
 - `windows.service.installed` — Service Control Manager 7045 from the System channel in a bounded 300-second window per known host/service name. Installation alone is not evidence of malice.
 - `windows.network.dns-timeout` — DNS Client 1014 events from the System channel in a bounded 120-second window per known host.

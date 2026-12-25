@@ -1,8 +1,13 @@
-import { formatBytes } from "./app/format";
+import { missingRecordsText } from "./app/completeness";
+import { formatBytes, levelLabel } from "./app/format";
 import { redactAnalysis, type RedactionSummary } from "./redact";
 import type { Analysis, Incident, ParseIssue } from "./types";
 
-export type PreparedExport = { analysis: Analysis; redaction: RedactionSummary | null };
+export type PreparedExport = {
+  analysis: Analysis;
+  redaction: RedactionSummary | null;
+  selection?: { scope: string; selected_events: number; source_events: number };
+};
 
 const REDACTION_TOKEN_RE = /^\[REDACTED_[A-Z]+(?:_\d+)?\](?:\.evtx)?$/;
 
@@ -34,7 +39,56 @@ function markdownCode(value: string): string {
   const normalized = value.replace(/[\r\n]+/g, " ↵ ");
   const runs = normalized.match(/`+/g) ?? [];
   const delimiter = "`".repeat(Math.max(1, ...runs.map((run) => run.length + 1)));
-  return `${delimiter} ${normalized} ${delimiter}`;
+  // CommonMark strips one space on each side; pad only when the value itself starts or ends with a backtick.
+  const pad = /^`|`$/.test(normalized) || normalized === "" ? " " : "";
+  return `${delimiter}${pad}${normalized}${pad}${delimiter}`;
+}
+
+function plural(count: number, one: string, many = one + "s"): string {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+const SEVERITY_RANK: Record<string, number> = { critical: 3, error: 2, warning: 1 };
+
+/** The interface's words (High/Medium/Info) lead; the raw Windows level stays for forensic precision. */
+function severityText(severity: string): string {
+  const label = levelLabel(severity);
+  return label === severity ? markdownText(severity) : `${label} (${markdownText(severity)})`;
+}
+
+/** Same order as the Analysis register: severity first, then time (source order breaks ties). */
+function bySeverity<T extends { severity: string; start: string | null }>(items: T[]): T[] {
+  const time = (value: string | null) => (value ? Date.parse(value) : NaN);
+  return items
+    .map((item, order) => ({ item, order, at: time(item.start) }))
+    .sort(
+      (a, b) =>
+        (SEVERITY_RANK[b.item.severity] ?? 0) - (SEVERITY_RANK[a.item.severity] ?? 0) ||
+        (Number.isFinite(a.at) && Number.isFinite(b.at) ? a.at - b.at : 0) ||
+        a.order - b.order,
+    )
+    .map(({ item }) => item);
+}
+
+function summaryLines(analysis: Analysis): string[] {
+  const tones = { high: 0, medium: 0, info: 0 };
+  for (const incident of analysis.incidents) {
+    const rank = SEVERITY_RANK[incident.severity] ?? 0;
+    tones[rank >= 2 ? "high" : rank === 1 ? "medium" : "info"] += 1;
+  }
+  const high = bySeverity(analysis.incidents).filter((incident) => (SEVERITY_RANK[incident.severity] ?? 0) >= 2);
+  return [
+    "## Summary",
+    "",
+    `- ${tones.high} high, ${tones.medium} medium, ${tones.info} info`,
+    ...(high.length
+      ? [
+          "- High severity:",
+          ...high.map((incident) => `  - ${markdownText(incident.title)} (${markdownCode(incidentWindow(incident))})`),
+        ]
+      : ["- No high-severity incidents."]),
+    "",
+  ];
 }
 
 function displayTime(value: string | null): string {
@@ -61,27 +115,45 @@ export function analysisToMarkdown(source: Analysis, redact = true): string {
 }
 
 export function markdownFromPrepared(prepared: PreparedExport, redact: boolean): string {
+  return [...markdownLines(prepared, redact)].join("\n");
+}
+
+/**
+ * The report line by line. Per-event sections are yielded one event at a time, so a streaming
+ * consumer never needs the whole document (or an array of every line) in memory at once.
+ */
+export function* markdownLines(prepared: PreparedExport, redact: boolean): Generator<string> {
   const analysis = prepared.analysis;
   const campaigns = analysis.campaigns ?? [];
   const lines = [
     `# EventLens incident report — ${markdownText(analysis.source)}`,
     "",
+    ...(prepared.selection
+      ? [
+          `- Scope: ${markdownText(prepared.selection.scope)} (${prepared.selection.selected_events} of ${prepared.selection.source_events} source events)`,
+          "- Only complete incident windows and campaigns are included. Parser details and redaction totals describe the source analysis.",
+        ]
+      : []),
     `- Events: ${analysis.events.length}`,
     `- Incidents: ${analysis.incidents.length}`,
     `- Campaigns (recurring incidents): ${campaigns.length}`,
     analysis.source_info
       ? `- Source SHA-256: ${markdownCode(analysis.source_info.sha256)} (${formatBytes(analysis.source_info.size_bytes)})`
       : "",
-    `- Redaction: ${redact ? `enabled (${prepared.redaction?.total ?? 0} replacement(s))` : "disabled"}`,
+    `- Redaction: ${redact ? `enabled (${plural(prepared.redaction?.total ?? 0, "replacement")})` : "disabled"}`,
     analysis.parse
       ? `- Parser status: ${analysis.parse.status}; records seen ${analysis.parse.records_seen}; parsed ${analysis.parse.parsed_events}; skipped ${analysis.parse.skipped_records}; issues ${analysis.parse.issue_count}; truncated ${analysis.parse.truncated ? "yes" : "no"}`
       : "- Source: deterministic demo fixture",
     analysis.parse
       ? `- Analysis completeness: ${analysis.parse.status === "partial" ? "PARTIAL — incident reconstruction may be incomplete" : analysis.parse.status.toUpperCase()}`
       : "- Analysis completeness: DEMO fixture",
+    analysis.parse && missingRecordsText(analysis.parse, "utc")
+      ? `- Missing records: ${missingRecordsText(analysis.parse, "utc")}`
+      : "",
     analysis.parse?.truncation_reason ? `- Truncation reason: ${markdownCode(analysis.parse.truncation_reason)}` : "",
     "",
   ];
+  lines.push(...summaryLines(analysis));
   if (analysis.parse?.issues.length) {
     lines.push("## Parser issues", "");
     const counts = Object.entries(analysis.parse.issue_counts ?? {});
@@ -89,51 +161,53 @@ export function markdownFromPrepared(prepared: PreparedExport, redact: boolean):
     lines.push(...analysis.parse.issues.map(issueLine));
     if (analysis.parse.issues_truncated) {
       lines.push(
-        `- … ${analysis.parse.issue_count - analysis.parse.issues.length} further issue(s) are counted above but not listed individually.`,
+        `- … ${analysis.parse.issue_count - analysis.parse.issues.length} further ${analysis.parse.issue_count - analysis.parse.issues.length === 1 ? "issue is" : "issues are"} counted above but not listed individually.`,
       );
     }
     lines.push("");
   }
   if (campaigns.length) {
     lines.push("## Campaigns", "");
-    for (const campaign of campaigns) {
+    for (const campaign of bySeverity(campaigns)) {
       lines.push(
         `### ${markdownText(campaign.title)}`,
         `- Campaign ID: ${markdownCode(campaign.id)}`,
         `- Rule: ${markdownCode(campaign.rule_id)}`,
-        `- Severity: ${markdownText(campaign.severity)}`,
+        `- Severity: ${severityText(campaign.severity)}`,
         `- Window: ${markdownCode(`${campaign.start} → ${campaign.end}`)}`,
         `- Incidents: ${campaign.incident_ids.length} · evidence events: ${campaign.event_count}`,
         `- Linked incident IDs: ${markdownCode(campaign.incident_ids.join(", "))}`,
-        ...campaign.reasons.map((reason) => `- Reason: ${markdownCode(reason)}`),
+        ...campaign.reasons.map((reason) => `- Reason: ${markdownText(reason)}`),
         "",
       );
     }
   }
   lines.push("## Incidents", "");
-  for (const incident of analysis.incidents) {
+  for (const incident of bySeverity(analysis.incidents)) {
     lines.push(
       `### ${markdownText(incident.title)}`,
       `- Incident ID: ${markdownCode(incident.id)}`,
       `- Rule: ${markdownCode(incident.rule_id)}`,
-      `- Severity: ${markdownText(incident.severity)}`,
+      `- Severity: ${severityText(incident.severity)}`,
       `- Window: ${markdownCode(incidentWindow(incident))}`,
       `- Original events: ${incident.original_count} · compressed count: ${incident.compressed_count}`,
       `- Evidence: ${markdownCode(incident.evidence_event_ids.join(", "))}`,
       ...(incident.campaign_id ? [`- Campaign: ${markdownCode(incident.campaign_id)}`] : []),
-      ...incident.reasons.map((reason) => `- Reason: ${markdownCode(reason)}`),
+      ...incident.reasons.map((reason) => `- Reason: ${markdownText(reason)}`),
       "",
     );
   }
   lines.push("## Evidence events", "");
+  yield* lines;
   for (const event of analysis.events) {
-    lines.push(
+    const section: string[] = [];
+    section.push(
       `### ${markdownCode(displayTime(event.timestamp))} — ${markdownText(event.summary)}`,
       `- Record: ${markdownCode(event.id)}`,
       `- Provider: ${markdownCode(event.provider)}`,
       `- Channel: ${markdownCode(event.channel || "—")}`,
       `- Event ID: ${event.event_id ?? "—"}`,
-      `- Level: ${markdownText(event.level)}`,
+      `- Level: ${severityText(event.level)}`,
       ...(event.outcome ? [`- Audit outcome: ${markdownText(event.outcome)}`] : []),
       `- Category: ${markdownText(event.category)}`,
       `- Computer: ${markdownCode(event.computer || "—")}`,
@@ -141,10 +215,11 @@ export function markdownFromPrepared(prepared: PreparedExport, redact: boolean):
       `- Timestamp valid: ${event.timestamp_valid === false ? "no" : "yes"}`,
     );
     for (const [key, value] of Object.entries(event.fields ?? {})) {
-      lines.push(`- ${markdownCode(key)}: ${markdownCode(value)}`);
+      section.push(`- ${markdownCode(key)}: ${markdownCode(value)}`);
     }
-    lines.push("");
+    section.push("");
+    yield* section;
   }
-  lines.push("_EventLens redaction is best effort. Review this report before sharing._", "");
-  return lines.join("\n");
+  yield "_EventLens redaction is best effort. Review this report before sharing._";
+  yield "";
 }

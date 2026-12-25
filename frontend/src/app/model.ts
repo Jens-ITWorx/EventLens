@@ -25,6 +25,12 @@ export type UiSettings = {
   defaultRedaction: boolean;
   density: Density;
   defaultWorkspace: Workspace;
+  /** Ambient motion (glow drift, pulses along campaign links, live indicators). */
+  motion: boolean;
+  followSystem: boolean;
+  ambient: boolean;
+  /** Presentation mode: higher contrast, larger type, no ambient layer. */
+  presentation: boolean;
 };
 
 export type FilterState = {
@@ -32,6 +38,9 @@ export type FilterState = {
   category: string;
   level: string;
   provider: string;
+  outcome: string;
+  range: [number, number] | null;
+  bookmarkedOnly: boolean;
   windowMinutes: number;
   /** Timestamp the time window is pinned to; set when the window is chosen, not on every selection. */
   windowAnchor: string | null;
@@ -40,6 +49,9 @@ export type FilterState = {
 
 export type HuntingState = Omit<FilterState, "attentionOnly"> & {
   eventId: string;
+  additionalProviders: string[];
+  fieldName: string;
+  fieldValue: string;
   computer: string;
   incidentOnly: boolean;
 };
@@ -52,6 +64,10 @@ export const DEFAULT_SETTINGS: UiSettings = {
   defaultRedaction: true,
   density: "comfortable",
   defaultWorkspace: "analysis",
+  motion: true,
+  followSystem: true,
+  ambient: true,
+  presentation: false,
 };
 
 export const EMPTY_FILTERS = (attentionOnly: boolean): FilterState => ({
@@ -59,6 +75,9 @@ export const EMPTY_FILTERS = (attentionOnly: boolean): FilterState => ({
   category: "",
   level: "",
   provider: "",
+  outcome: "",
+  range: null,
+  bookmarkedOnly: false,
   windowMinutes: 0,
   windowAnchor: null,
   attentionOnly,
@@ -69,18 +88,28 @@ export const EMPTY_HUNTING = (): HuntingState => ({
   category: "",
   level: "",
   provider: "",
+  outcome: "",
+  range: null,
+  bookmarkedOnly: false,
   windowMinutes: 0,
   windowAnchor: null,
   eventId: "",
+  additionalProviders: [],
+  fieldName: "",
+  fieldValue: "",
   computer: "",
   incidentOnly: false,
 });
+
+export function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined" && Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
+}
 
 export function readSettings(): UiSettings {
   if (typeof window === "undefined") return { ...DEFAULT_SETTINGS };
   try {
     const parsed = JSON.parse(window.localStorage.getItem(SETTINGS_KEY) ?? "null") as Partial<UiSettings> | null;
-    if (!parsed || typeof parsed !== "object") return { ...DEFAULT_SETTINGS };
+    if (!parsed || typeof parsed !== "object") return { ...DEFAULT_SETTINGS, motion: !prefersReducedMotion() };
     return {
       timestampDisplay: parsed.timestampDisplay === "local" ? "local" : "utc",
       defaultNoise: parsed.defaultNoise === "all" ? "all" : "attention",
@@ -89,9 +118,14 @@ export function readSettings(): UiSettings {
       defaultWorkspace: WORKSPACES.includes(parsed.defaultWorkspace as Workspace)
         ? (parsed.defaultWorkspace as Workspace)
         : "analysis",
+      followSystem: parsed.followSystem === true || typeof parsed.motion !== "boolean",
+      ambient: parsed.ambient !== false,
+      motion:
+        parsed.followSystem === true || typeof parsed.motion !== "boolean" ? !prefersReducedMotion() : parsed.motion,
+      presentation: parsed.presentation === true,
     };
   } catch {
-    return { ...DEFAULT_SETTINGS };
+    return { ...DEFAULT_SETTINGS, motion: !prefersReducedMotion() };
   }
 }
 

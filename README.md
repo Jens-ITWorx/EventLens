@@ -2,91 +2,98 @@
 
 **Reconstruct incidents from Windows event logs in a local browser workspace.**
 
-Open an exported Windows Event Log (`.evtx`), review related events in a
-timeline, and inspect the evidence behind each incident window. EventLens processes the log in memory and exports reports
-from the browser.
-
-[Try the demo](#try-the-demo) · [Run locally](#run-locally) · [Docker](#docker) · [Privacy](docs/PRIVACY.md)
+Open an exported Windows Event Log (`.evtx`), review related events on a timeline and inspect the evidence behind each incident window. EventLens processes the log in memory, explains why events were grouped and exports redacted reports from the browser. The browser sends the file to the configured EventLens API. With the default local installation, processing stays on your computer. When using a server, check the destination in Settings before uploading. EventLens requires no database, account or telemetry.
 
 ![EventLens Analysis workspace with the bundled demo incident windows](docs/assets/eventlens-demo-overview.png)
 
-_Analysis brings together the source, evidence and incident windows. Both
-screenshots use the bundled synthetic demo in a local checkout._
+- [Features](#features)
+- [Quick start](#quick-start)
+- [Using EventLens](#using-eventlens)
+- [Development](#development)
+- [Project layout](#project-layout)
+- [Privacy and security](#privacy-and-security)
+- [Limitations](#limitations)
+- [Documentation](#documentation)
 
-## Try the demo
+## Features
 
-1. **Load demo** from Analysis to start with synthetic event records.
-2. **Choose an incident** to see its timeline. Check the rule that grouped the events and inspect their original evidence.
-3. **Narrow the search** in Timeline or Hunting by time, level, host, provider or event ID.
-4. **Open Reports** to review redaction and export the investigation as JSON or Markdown.
+- **Bounded EVTX ingestion** — a 50 MiB upload cap, a 100,000-event cap, a parse-time budget and explicit `complete` / `partial` / `failed` outcomes. Each file is parsed in a process of its own, so a damaged one cannot take the service down.
+- **Honest completeness** — EventLens counts the records a file should hold and reports how many are missing and from which period.
+- **Deterministic correlation** — stable rule IDs group related events into incident windows and campaigns, each with a human-readable reason and the evidence event IDs behind it. See [docs/CORRELATION.md](docs/CORRELATION.md).
+- **Burst compression** — thousands of identical warnings collapse into one compressed incident.
+- **Five workspaces** — Analysis, Timeline, Hunting, Reports and Settings share one in-memory investigation.
+- **Redacted export** — preview pseudonymized hosts, identities, e-mail addresses, IPs and paths before exporting JSON or Markdown with the source file's SHA-256.
+- **Hardened container** — digest-pinned base images, non-root user, read-only root filesystem, dropped capabilities.
 
-![EventLens Reports workspace with redaction controls and export preview](docs/assets/eventlens-redaction-export.png)
+![Reports workspace with redaction preview](docs/assets/eventlens-redaction-export.png)
 
-_The Reports workspace lets you review the redaction preview before exporting._
+## Quick start
 
-## What is included
-
-- In-memory EVTX parsing with a 50 MiB upload cap, a 100,000-event cap and explicit complete, partial or failed outcomes.
-- Deterministic incident grouping, repeated-event compression and stable evidence identifiers.
-- A virtualized timeline, evidence filters, incident focus and parser-completeness details.
-- Browser-based report export with redaction preview, source-file size and SHA-256.
-
-## Privacy and security
-
-Event logs can contain usernames, hostnames, IP addresses, e-mail addresses, executable paths and application-specific data. EventLens:
-
-- processes uploads only for the current request and closes the multipart handle;
-- never renders raw XML as markup and escapes untrusted values through React rendering;
-- bounds input size, parser records, fields, strings, normalized output and parse time;
-- bounds request bytes independently of `Content-Length` and admits only a small number of concurrent parses;
-- does not log event contents or write an application database;
-- previews best-effort redaction of hosts, identities (including domain accounts, SIDs and machine accounts), e-mails, IPv4/IPv6, Windows/UNC paths and source filenames before export.
-
-Redaction is a privacy aid, not a formal DLP engine. Review an export before sharing it. See [SECURITY.md](SECURITY.md) and [docs/PRIVACY.md](docs/PRIVACY.md).
-
-## Run locally
-
-Backend (locked dependencies):
-
-```bash
-cd backend
-python -m pip install uv==0.10.0
-python -m uv sync --locked --extra dev
-python -m uv run --locked --extra dev uvicorn app.main:app --reload --port 8000
-```
-
-Frontend:
-
-```bash
-cd frontend
-npm ci
-npm test
-npm run lint
-npm run build
-npm run dev
-```
-
-The development UI uses `http://127.0.0.1:8000` for the API. Set `VITE_API_BASE_URL` when the API runs elsewhere. In a production image the UI and API are same-origin.
-
-## Docker
+### Docker (recommended)
 
 ```bash
 docker compose up --build
 ```
 
-Open [http://localhost:1252](http://localhost:1252). The production image uses digest-pinned base images, `npm ci`, `backend/uv.lock`, a non-root runtime user, dropped Linux capabilities, a read-only root filesystem and a bounded `/tmp` tmpfs. The health endpoint is [http://localhost:1252/health](http://localhost:1252/health); its `revision` is the exact injected build SHA (`local` for an unlabelled development build).
+Open <http://localhost:1252>. The health endpoint is <http://localhost:1252/health>; its `revision` field reports the injected build SHA (`local` for an unlabelled build). Set `EVENTLENS_REVISION` at build time for a reproducible deployment identity.
 
-For an Unraid DockerMan-managed Compose deployment, the compose metadata publishes the WebUI URL and serves the durable canonical icon locally at `/eventlens-icon-512.png` through `net.unraid.docker.webui` and `net.unraid.docker.icon`. A broker-managed deployment must preserve those service labels for DockerMan to import them; EventLens does not claim DockerMan lifecycle ownership.
+To deploy or update a server, run Compose detached from a checkout of the release. Compose builds the image itself; no external delivery controller, webhook or registry is involved:
 
-## Analyze your first event log
+```bash
+git pull
+EVENTLENS_REVISION="$(git rev-parse HEAD)" docker compose up -d --build
+curl --fail http://127.0.0.1:1252/health
+```
 
-Start with the deterministic demo to learn the timeline, filters and report controls without uploading incident data. For a real investigation, load an authorized EVTX file, inspect the parser's completion status, narrow the time window and review the original evidence behind a correlation before exporting a report.
+Compose binds port 1252 to loopback only. Put an authenticated HTTPS reverse proxy and network isolation in front of it before exposing it to other users — EventLens has no built-in authentication.
 
-An empty filtered timeline does not establish that nothing happened. Check the selected interval, event filters and parse/truncation status. Review redacted exports before sharing them: best-effort redaction is not a guarantee that every identifying value has been removed.
+### Without Docker
 
-## Validation
+Requirements: Python 3.12+, [uv](https://docs.astral.sh/uv/) and Node.js 22+.
 
-The release gates are reproducible from a clean checkout:
+```bash
+# API on http://127.0.0.1:8000
+cd backend
+python -m pip install uv==0.10.0
+python -m uv sync --locked --extra dev
+python -m uv run --locked --extra dev uvicorn app.main:app --reload --port 8000
+
+# UI (in a second terminal)
+cd frontend
+npm ci
+npm run dev
+```
+
+The development UI talks to `http://127.0.0.1:8000`; set `VITE_API_BASE_URL` when the API runs elsewhere. In the production image the UI and API are served from the same origin. The interactive API docs (`/docs`, `/redoc`, `/openapi.json`) are off by default because EventLens has no authentication; start the API with `EVENTLENS_API_DOCS=1` to enable them during development.
+
+The API reads these optional settings from its environment:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `EVENTLENS_PARSE_CONCURRENCY` | 1 | Analyses at the same time (1–2). Each may use the memory below. |
+| `EVENTLENS_PARSE_QUEUE` | 1 | Uploads that may wait for a slot (0–4). |
+| `EVENTLENS_ANALYSIS_TIMEOUT` | 35 | Seconds before an analysis is stopped. |
+| `EVENTLENS_ANALYSIS_MEMORY_MB` | 768 | Memory for one analysis, on Linux. Keep it below the container limit. |
+| `EVENTLENS_NATIVE_NORMALIZER` | 1 | `0` forces the Python normalizer. |
+| `EVENTLENS_CORS_ORIGINS` | local dev servers | Browser origins allowed to call the API, comma-separated. |
+
+A `Makefile` provides `make api`, `make web`, `make test`, `make e2e` and `make build` shortcuts.
+
+## Using EventLens
+
+1. **Load the demo** from Analysis to explore with synthetic events, or drop an authorized `.evtx` file onto the start screen.
+2. **Check the parse status** — partial results surface skipped records and parser issues instead of pretending completeness.
+3. **Choose an incident or campaign** to inspect linked evidence. Open a campaign for all its windows, or expand it to inspect a single window. Drag across the activity chart or use **Select range** to review a time interval in Timeline.
+4. **Narrow the search** by time, audit outcome, host, provider or event ID. Hunting accepts multiple IDs separated by commas or spaces. Its field search matches the field name and value within the same field.
+5. **Bookmark records** from the Inspector. Open **Quick actions** with Ctrl+K or ⌘K to compare two bookmarks or jump to audit failures.
+6. **Open Reports** to choose an export scope, compare masked records with originals and preview JSON or Markdown. The preview displays up to 64 KiB. Downloads include the complete selected output. Session notes stay in the browser and are excluded from downloads.
+7. **Clear investigation** in Settings to discard the current analysis, notes and bookmarks. Reloading the page also clears them.
+
+An empty filtered timeline does not prove that nothing happened: check the selected interval, filters and parse status.
+
+## Development
+
+Run the full validation suite from a clean checkout:
 
 ```bash
 cd backend
@@ -105,24 +112,61 @@ npm run test:e2e
 npm audit --audit-level=moderate
 ```
 
-The private canonical repository maintains its own validation and deployment workflows. This public snapshot includes the application and reproducible tests; it does not include private infrastructure automation or deployment evidence.
+`npm run test:e2e` builds the UI and tests it as the backend serves it in production. The README images are only refreshed with `EVENTLENS_UPDATE_ASSETS=1`.
 
-## Deployment and access
+The Docker image also builds an optional native normalizer (`backend/native`, Rust/PyO3, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#native-normalizer)). Without it the API uses the Python normalizer with identical results, so a plain `uv sync` is enough for development. To test the native path locally, install a Rust toolchain and run:
 
-Compose binds port 1252 to loopback by default. Configure network isolation and an authenticated HTTPS reverse proxy before exposing it to other users. Set `EVENTLENS_REVISION` at build time when reproducible deployment identity is needed.
+```bash
+cd backend/native
+python -m uv tool run --from maturin==1.9.6 maturin build --release --locked --out dist
+python -m uv pip install --python ../.venv --no-deps dist/eventlens_native-*.whl
+```
+
+`EVENTLENS_NATIVE_NORMALIZER=0` forces the Python normalizer. `tests/test_native_parity.py` compares both paths record by record; point `EVENTLENS_PARITY_EVTX_DIR` at a folder of `.evtx` files to include them, and use `python native/bench.py [file.evtx ...]` to measure both paths.
+
+The real-EVTX tests are skipped unless `EVENTLENS_EVTX_FIXTURE` points to the pinned public fixture; see [backend/tests/fixtures/README.md](backend/tests/fixtures/README.md). CI (`.gitea/workflows/ci.yml`) runs all of the above. It also builds the image and checks it with [deploy/check-image.sh](deploy/check-image.sh): a smoke test, a Trivy scan and a CycloneDX SBOM.
+
+## Project layout
+
+```text
+backend/     FastAPI service: EVTX parsing, normalization, correlation (Python, uv)
+backend/native/  Optional Rust/PyO3 normalizer with a Python fallback
+frontend/    React + Vite browser workspace, unit tests and Playwright journeys
+samples/     Synthetic demo dataset
+docs/        Architecture, correlation rules, privacy notes, roadmap and screenshots
+Dockerfile   Multi-stage production image
+docker-compose.yml
+```
+
+Parsing, normalization, correlation and presentation are kept separate: correlation rules only consume normalized events. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Privacy and security
+
+Event logs can contain usernames, hostnames, IP addresses, e-mail addresses, executable paths and application data. EventLens:
+
+- processes uploads only for the current request, in a separate process, and never writes them to an application database or file;
+- does not log event contents;
+- never renders raw XML as markup and escapes untrusted values through React;
+- bounds input size, parser records, fields, strings, normalized output, parse time and concurrent parses;
+- stores only non-sensitive UI preferences in browser `localStorage`.
+
+Redaction is a best-effort privacy aid, not a DLP engine — always review an export before sharing it. See [SECURITY.md](SECURITY.md) and [docs/PRIVACY.md](docs/PRIVACY.md).
 
 ## Limitations
 
-- Correlation describes temporal/semantic relationships supported by evidence; it does not prove causality.
-- Rules are intentionally small and Windows-focused. Custom rules, hunting queries, alerting and retention are outside the product boundary.
-- The EVTX parser and browser analysis are bounded for safety; partial parses surface issues instead of pretending completeness.
-- Redaction is best-effort and application-specific values may still contain sensitive data.
-- A real Windows EVTX file is required for parser analysis; the bundled demo intentionally bypasses only the raw parser step.
+- Correlation describes temporal and semantic relationships supported by evidence; it does not prove causality.
+- Rules are intentionally small and Windows-focused. Custom rules, alerting and retention are out of scope — EventLens is not a SIEM.
+- Parser limits and damaged files can produce partial results; missing records are counted and reported, not recovered.
+- A real Windows EVTX file is needed for parser analysis; the bundled demo bypasses only the raw parser step.
+
+## Documentation
+
+- [Architecture](docs/ARCHITECTURE.md)
+- [Correlation rules](docs/CORRELATION.md)
+- [Privacy](docs/PRIVACY.md)
+- [Changelog](CHANGELOG.md)
+- [Security policy](SECURITY.md)
 
 ## License
 
-No project-wide license file is included in this repository. Publishing the source does not grant an open-source license. Normal copyright restrictions and the applicable terms for individual third-party components remain in effect.
-
-## Public source distribution
-
-Development takes place on Gitea. The dedicated publication branch supplies the [public GitHub repository](https://github.com/Jens-ITWorx/EventLens). The curated snapshot contains application source, dependency locks and public examples.
+EventLens is released under the [MIT License](LICENSE). Third-party dependencies keep their own licenses.

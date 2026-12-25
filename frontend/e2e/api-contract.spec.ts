@@ -9,7 +9,7 @@ test("oversized drops are rejected before uploading", async ({ page }) => {
     return route.fulfill({ status: 413, json: {} });
   });
   await page.goto("/#analysis");
-  await page.getByRole("heading", { name: "No event log loaded", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Open an event log to see what happened", exact: true }).waitFor();
   await page.evaluate(() => {
     const block = new Blob([new Uint8Array(1024 * 1024)]);
     const transfer = new DataTransfer();

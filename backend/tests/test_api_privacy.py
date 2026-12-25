@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 import httpx
 import pytest
 
-from app import main
+from app import analysis, main
 from app.models import NormalizedEvent, ParseIssue
 from app.parser import ParseResult
 from app.version import VERSION
@@ -19,13 +19,13 @@ def request(method: str, url: str, **kwargs) -> httpx.Response:
     return asyncio.run(send())
 
 
-def _fake_parse(_data: bytes) -> ParseResult:
+def _fake_parse(_data: bytes, **_options) -> ParseResult:
     event = NormalizedEvent(id="1",timestamp=datetime(2026,9,9,tzinfo=UTC),provider="Test Provider",event_id=1000,level="error",channel="Application",computer="LAB-PC",category="crash",summary="Synthetic crash",fields={})
     return ParseResult(events=[event], issues=[], truncated=False, duration_ms=1)
 
 
 def test_api_sets_no_store_headers(monkeypatch):
-    monkeypatch.setattr(main, "parse_evtx_bytes", _fake_parse)
+    monkeypatch.setattr(analysis, "parse_evtx_source", _fake_parse)
     response = request("POST", "/api/analyze", files={"file": ("sample.evtx", b"synthetic", "application/octet-stream")})
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
@@ -42,7 +42,7 @@ def test_api_sets_response_security_headers():
 
 
 def test_api_exposes_semantic_partial_parse_metrics(monkeypatch):
-    def partial_parse(_data: bytes) -> ParseResult:
+    def partial_parse(_data: bytes, **_options) -> ParseResult:
         event = _fake_parse(_data).events[0]
         return ParseResult(
             events=[event],
@@ -55,7 +55,7 @@ def test_api_exposes_semantic_partial_parse_metrics(monkeypatch):
             skipped_records=1,
         )
 
-    monkeypatch.setattr(main, "parse_evtx_bytes", partial_parse)
+    monkeypatch.setattr(analysis, "parse_evtx_source", partial_parse)
     response = request("POST", "/api/analyze", files={"file": ("sample.evtx", b"synthetic", "application/octet-stream")})
     assert response.status_code == 200
     parse = response.json()["parse"]
@@ -108,7 +108,7 @@ def test_health_uses_deterministic_local_build_revision_fallback(monkeypatch, re
 
 
 def test_analysis_does_not_persist_upload_in_working_directory(monkeypatch, tmp_path):
-    monkeypatch.setattr(main, "parse_evtx_bytes", _fake_parse)
+    monkeypatch.setattr(analysis, "parse_evtx_source", _fake_parse)
     monkeypatch.chdir(tmp_path)
     before = list(tmp_path.iterdir())
     response = request("POST", "/api/analyze", files={"file": ("sample.evtx", b"synthetic", "application/octet-stream")})
@@ -118,7 +118,7 @@ def test_analysis_does_not_persist_upload_in_working_directory(monkeypatch, tmp_
 
 
 def test_long_upload_name_retains_its_extension(monkeypatch):
-    monkeypatch.setattr(main, "parse_evtx_bytes", _fake_parse)
+    monkeypatch.setattr(analysis, "parse_evtx_source", _fake_parse)
     filename = "a" * 200 + ".EVTX"
     response = request("POST", "/api/analyze", files={"file": (filename, b"synthetic")})
     assert response.status_code == 200
@@ -132,7 +132,7 @@ def test_upload_checks_extension_before_shortening_name():
 
 
 def test_api_sanitizes_filename_in_analysis_source(monkeypatch):
-    monkeypatch.setattr(main, "parse_evtx_bytes", _fake_parse)
+    monkeypatch.setattr(analysis, "parse_evtx_source", _fake_parse)
     response = request(
         "POST",
         "/api/analyze",
@@ -143,7 +143,7 @@ def test_api_sanitizes_filename_in_analysis_source(monkeypatch):
 
 
 def test_api_rejects_oversized_upload_before_parser(monkeypatch):
-    monkeypatch.setattr(main, "MAX_UPLOAD_BYTES", 8)
+    monkeypatch.setattr(analysis, "MAX_UPLOAD_BYTES", 8)
     response = request(
         "POST", "/api/analyze", files={"file": ("sample.evtx", b"123456789", "application/octet-stream")}
     )
@@ -166,7 +166,7 @@ def test_request_limit_response_is_uncacheable_and_nosniff():
 def test_api_rejects_when_parse_capacity_is_full(monkeypatch):
     import time
 
-    def slow_parse(_data: bytes) -> ParseResult:
+    def slow_parse(_data: bytes, **_options) -> ParseResult:
         time.sleep(0.35)
         return _fake_parse(_data)
 
@@ -178,8 +178,21 @@ def test_api_rejects_when_parse_capacity_is_full(monkeypatch):
                 client.post("/api/analyze", files={"file": ("two.evtx", b"synthetic", "application/octet-stream")}),
             )
 
-    monkeypatch.setattr(main, "parse_evtx_bytes", slow_parse)
+    monkeypatch.setattr(analysis, "parse_evtx_source", slow_parse)
     monkeypatch.setattr(main, "PARSE_QUEUE_LIMIT", 0)
     monkeypatch.setattr(main, "_parse_inflight", 0)
     responses = asyncio.run(send_two())
     assert sorted(response.status_code for response in responses) == [200, 503]
+
+
+@pytest.mark.parametrize("path", ["/docs", "/redoc", "/openapi.json"])
+def test_api_documentation_is_off_unless_enabled(path):
+    assert request("GET", path).status_code == 404
+
+
+def test_api_documentation_flag_reads_only_explicit_opt_in(monkeypatch):
+    for value, expected in (("1", True), ("true", True), ("0", False), ("", False), ("yes please", False)):
+        monkeypatch.setenv("EVENTLENS_API_DOCS", value)
+        assert main.api_docs_enabled() is expected
+    monkeypatch.delenv("EVENTLENS_API_DOCS")
+    assert main.api_docs_enabled() is False

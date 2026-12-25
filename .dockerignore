@@ -16,3 +16,5 @@ frontend/test-results
 frontend/playwright-report
 backend/tests
 **/*.test.ts
+backend/native/target
+backend/native/bench.py

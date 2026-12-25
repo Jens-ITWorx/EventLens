@@ -1,7 +1,9 @@
 import React from "react";
 import { createRoot } from "react-dom/client";
-import { App } from "./app/App";
 import "./styles.css";
+import { App } from "./app/App";
+import "@fontsource-variable/archivo/wdth.css";
+import "@fontsource-variable/geist-mono";
 
 const rootElement = document.getElementById("root");
 if (!rootElement) throw new Error("App root element was not found");

@@ -1,9 +1,11 @@
 import hashlib
 import json
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from .models import AuditOutcome, Category, NormalizedEvent, TimestampSource
+
+ReportKind = Literal["crash", "hang", "bugcheck", "live-kernel", "other"]
 
 AUTH_EVENT_IDS = {4624, 4625, 4634, 4647, 4648, 4672, 4740, 4768, 4769, 4771, 4776}
 ACCOUNT_CHANGE_EVENT_IDS = {4720, 4728, 4732, 4756}
@@ -109,13 +111,16 @@ def _store_field(output: dict[str, str], key: str, value: str, limit: int) -> No
     if bounded_key not in output:
         output[bounded_key] = value
         return
-    suffix = 2
+    # The number replaces the end of a key at the length limit; appending it there
+    # would cut it off again and never yield a free key.
+    number = 2
     while len(output) < limit:
-        suffix_key = _bounded_text(f"{bounded_key}#{suffix}", MAX_FIELD_KEY_CHARS)
+        suffix = f"#{number}"
+        suffix_key = bounded_key[: MAX_FIELD_KEY_CHARS - len(suffix)] + suffix
         if suffix_key not in output:
             output[suffix_key] = value
             return
-        suffix += 1
+        number += 1
 
 
 def _flatten(
@@ -198,6 +203,63 @@ def is_windows_error_reporting(provider: str, channel: str, event_id: int | None
     return event_id == 1001 and _fold(provider) == "windows error reporting" and _fold(channel) == "application"
 
 
+def is_application_hang(provider: str, channel: str, event_id: int | None) -> bool:
+    return event_id == 1002 and _fold(provider) == "application hang" and _fold(channel) == "application"
+
+
+def is_bugcheck_record(provider: str, channel: str, event_id: int | None) -> bool:
+    return (
+        event_id == 1001
+        and _fold(provider) == "microsoft-windows-wer-systemerrorreporting"
+        and _fold(channel) == "system"
+    )
+
+
+# Windows Error Reporting 1001 covers crashes, hangs, kernel errors, failed
+# updates and plain telemetry; its event name says which.
+CRASH_REPORTS = frozenset(
+    {"appcrash", "bex", "bex64", "clr20r3", "inpageerror", "moappcrash", "mobex", "mobex64", "crashpad_exp"}
+)
+HANG_REPORT_PREFIXES = ("apphang", "moapphang")
+KERNEL_REPORTS: dict[str, ReportKind] = {"bluescreen": "bugcheck", "livekernelevent": "live-kernel"}
+
+
+def data_value(fields: dict[str, str], name: str, index: int) -> str:
+    """An ``EventData`` value by name, or by position in records that do not name their values."""
+    for key in (f"EventData.{name}", f"EventData.Data.#text[{index}]", f"EventData.Data[{index}]"):
+        if value := fields.get(key, "").strip():
+            return value
+    return fields.get("EventData.Data.#text", "").strip() if index == 0 else ""
+
+
+def report_kind(provider: str, channel: str, event_id: int | None, fields: dict[str, str]) -> ReportKind | None:
+    """What an error record is about; ``None`` when it is not an error record at all."""
+    if is_application_error(provider, channel, event_id):
+        return "crash"
+    if is_application_hang(provider, channel, event_id):
+        return "hang"
+    if is_bugcheck_record(provider, channel, event_id):
+        return "bugcheck"
+    if not is_windows_error_reporting(provider, channel, event_id):
+        return None
+    name = data_value(fields, "EventName", 2).casefold()
+    if not name or name in CRASH_REPORTS:
+        return "crash"
+    if name.startswith(HANG_REPORT_PREFIXES):
+        return "hang"
+    return KERNEL_REPORTS.get(name, "other")
+
+
+def report_subject(provider: str, channel: str, event_id: int | None, fields: dict[str, str]) -> str:
+    """The program, or the stop code of a kernel error, that an error record is about."""
+    if is_windows_error_reporting(provider, channel, event_id):
+        return data_value(fields, "P1", 5) or fields.get("process", "").strip()
+    if is_bugcheck_record(provider, channel, event_id):
+        code = data_value(fields, "param1", 0).split(" ")[0].casefold()
+        return code.removeprefix("0x").lstrip("0") or code
+    return data_value(fields, "AppName", 0) or fields.get("process", "").strip()
+
+
 def is_event_log(provider: str, channel: str) -> bool:
     return _fold(provider) in EVENTLOG_PROVIDERS and _fold(channel) == "system"
 
@@ -219,7 +281,18 @@ def is_kernel_power(provider: str, channel: str) -> bool:
     return _fold(provider) == "microsoft-windows-kernel-power" and _fold(channel) == "system"
 
 
-def classify(provider: str, event_id: int | None, channel: str) -> Category:
+REPORT_CATEGORIES: dict[ReportKind, Category] = {
+    "crash": "crash",
+    "hang": "application",
+    "bugcheck": "system",
+    "live-kernel": "system",
+    "other": "application",
+}
+
+
+def classify(
+    provider: str, event_id: int | None, channel: str, fields: dict[str, str] | None = None
+) -> Category:
     provider_lower = provider.casefold()
     channel_lower = channel.casefold()
     if is_service_control_manager(provider, channel):
@@ -234,8 +307,8 @@ def classify(provider: str, event_id: int | None, channel: str) -> Category:
         is_security_audit(provider, channel) and event_id in ACCOUNT_CHANGE_EVENT_IDS
     ):
         return "security"
-    if is_application_error(provider, channel, event_id) or is_windows_error_reporting(provider, channel, event_id):
-        return "crash"
+    if kind := report_kind(provider, channel, event_id, fields or {}):
+        return REPORT_CATEGORIES[kind]
     if (
         (is_kernel_general(provider, channel) and event_id in {12, 13})
         or (is_kernel_power(provider, channel) and event_id == 41)
@@ -247,7 +320,26 @@ def classify(provider: str, event_id: int | None, channel: str) -> Category:
     return "other"
 
 
-def summarize(provider: str, event_id: int | None, category: Category, fields: dict[str, str]) -> str:
+def _summarize_report(event_id: int | None, kind: ReportKind, subject: str, fields: dict[str, str]) -> str:
+    if kind == "bugcheck":
+        return f"Blue screen recorded (code {subject})" if subject else "Blue screen recorded"
+    if kind == "live-kernel":
+        return f"Kernel error report without a restart (code {subject})" if subject else "Kernel error report without a restart"
+    if kind == "other":
+        return f"Windows Error Reporting: {data_value(fields, 'EventName', 2)}"
+    if event_id == 1000:
+        return f"{subject} crashed" if subject else "Application crash recorded"
+    if event_id == 1002:
+        return f"{subject} stopped responding" if subject else "Program stopped responding"
+    name = "Crash report" if kind == "crash" else "Hang report"
+    return f"{name} for {subject}" if subject else f"{name} recorded"
+
+
+def summarize(
+    provider: str, event_id: int | None, category: Category, fields: dict[str, str], channel: str = ""
+) -> str:
+    if kind := report_kind(provider, channel, event_id, fields):
+        return _summarize_report(event_id, kind, report_subject(provider, channel, event_id, fields), fields)
     if category == "service" and event_id == 7045:
         service = fields.get("EventData.ServiceName") or fields.get("service")
         return f"Service installed: {service}" if service else "Service installed"
@@ -268,9 +360,6 @@ def summarize(provider: str, event_id: int | None, category: Category, fields: d
     if category == "service" and event_id in {7023, 7024, 7031, 7034}:
         service = fields.get("EventData.param1") or fields.get("UserData.param1") or fields.get("service")
         return f"{service} terminated unexpectedly" if service else "Service failure recorded"
-    if category == "crash" and event_id == 1000:
-        process = fields.get("EventData.AppName") or fields.get("EventData.Data[0]") or fields.get("process")
-        return f"{process} crashed" if process else "Application crash recorded"
     if category == "authentication" and event_id == 4625:
         account = fields.get("EventData.TargetUserName") or fields.get("TargetUserName")
         return f"Failed sign-in for {account}" if account else "Failed sign-in recorded"
@@ -300,7 +389,7 @@ def normalize_record(
         _flatten("EventData", event.get("EventData"), fields)
     if "UserData" in event:
         _flatten("UserData", event.get("UserData"), fields)
-    category = classify(provider, event_id, channel)
+    category = classify(provider, event_id, channel, fields)
     normalized_record_id = _integer(system.get("EventRecordID"))
     if normalized_record_id is None:
         normalized_record_id = _integer(record_id)
@@ -314,7 +403,7 @@ def normalize_record(
         )
         stable_id = f"event-{hashlib.sha256(seed).hexdigest()[:16]}"
     timestamp, timestamp_source = _timestamp(system, record_timestamp)
-    summary = summarize(provider, event_id, category, fields)[:MAX_SUMMARY_CHARS]
+    summary = summarize(provider, event_id, category, fields, channel)[:MAX_SUMMARY_CHARS]
     # Every value above is already bounded and typed exactly as NormalizedEvent
     # requires (see tests/test_performance.py, which re-validates the output),
     # so skip per-event pydantic validation on this hot path.
@@ -331,5 +420,30 @@ def normalize_record(
         category=category,
         summary=summary,
         outcome=_outcome(system),
+        fields=fields,
+    )
+
+
+def event_from_native(values: tuple) -> NormalizedEvent:
+    """Build the event the native normalizer computed (backend/native).
+
+    It only returns events whose timestamp came from ``TimeCreated`` and that
+    match ``normalize_record`` exactly (tests/test_native_parity.py); every
+    other record is deferred to ``normalize_record``.
+    """
+    stable_id, timestamp, provider, event_id, level, channel, computer, category, summary, outcome, fields = values
+    return NormalizedEvent.model_construct(
+        id=stable_id,
+        timestamp=timestamp,
+        timestamp_source="event",
+        timestamp_valid=True,
+        provider=provider,
+        event_id=event_id,
+        level=level,
+        channel=channel,
+        computer=computer,
+        category=category,
+        summary=summary,
+        outcome=outcome,
         fields=fields,
     )

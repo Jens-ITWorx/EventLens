@@ -53,6 +53,11 @@ export type ParseStats = {
   parsed_events: number;
   records_seen: number;
   skipped_records: number;
+  /** Records the file should hold according to its own numbering; null when that cannot be determined. */
+  expected_records?: number | null;
+  missing_records?: number | null;
+  missing_start?: string | null;
+  missing_end?: string | null;
   issue_count: number;
   truncated: boolean;
   truncation_reason?: string | null;

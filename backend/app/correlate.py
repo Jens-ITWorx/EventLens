@@ -3,9 +3,16 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from .models import Campaign, Category, IncidentCluster, NormalizedEvent, Severity
+from .models import (
+    Campaign,
+    Category,
+    IncidentCluster,
+    NormalizedEvent,
+    Severity,
+    chronological_key,
+)
 from .normalize import (
-    is_application_error,
+    ReportKind,
     is_dns_client,
     is_event_log,
     is_kernel_general,
@@ -13,7 +20,8 @@ from .normalize import (
     is_log_cleared,
     is_security_audit,
     is_service_control_manager,
-    is_windows_error_reporting,
+    report_kind,
+    report_subject,
 )
 
 TitleBuilder = Callable[[list[NormalizedEvent]], str]
@@ -40,6 +48,10 @@ class Rule:
     title_for: TitleBuilder
     reason_for: ReasonBuilder
     accept: GroupFilter | None = None
+
+
+def _count(number: int, singular: str, plural: str | None = None) -> str:
+    return f"{number} {singular if number == 1 else plural or singular + 's'}"
 
 
 def _field(event: NormalizedEvent, *names: str) -> str:
@@ -69,8 +81,12 @@ def _host(event: NormalizedEvent) -> str | None:
     return _dimension(event.computer)
 
 
-def _process(event: NormalizedEvent) -> str | None:
-    return _dimension(_field(event, "process", "EventData.AppName", "EventData.Data[0]"))
+def _report_kind(event: NormalizedEvent) -> ReportKind | None:
+    return report_kind(event.provider, event.channel, event.event_id, event.fields)
+
+
+def _report_subject(event: NormalizedEvent) -> str | None:
+    return _dimension(report_subject(event.provider, event.channel, event.event_id, event.fields))
 
 
 def _service(event: NormalizedEvent) -> str | None:
@@ -108,9 +124,19 @@ def _distinct_accounts(evidence: list[NormalizedEvent]) -> int:
 
 
 def _crash(event: NormalizedEvent) -> bool:
-    return is_application_error(event.provider, event.channel, event.event_id) or is_windows_error_reporting(
-        event.provider, event.channel, event.event_id
-    )
+    return _report_kind(event) == "crash"
+
+
+def _hang(event: NormalizedEvent) -> bool:
+    return _report_kind(event) == "hang"
+
+
+def _bugcheck(event: NormalizedEvent) -> bool:
+    return _report_kind(event) == "bugcheck"
+
+
+def _live_kernel(event: NormalizedEvent) -> bool:
+    return _report_kind(event) == "live-kernel"
 
 
 def _service_failure(event: NormalizedEvent) -> bool:
@@ -162,13 +188,19 @@ def _unexpected_shutdown(event: NormalizedEvent) -> bool:
 # --- titles and reasons -----------------------------------------------------
 
 
+def _about(title: str, evidence: list[NormalizedEvent]) -> str:
+    """Name the program or stop code when the whole group is about the same one."""
+    subject = _report_subject(evidence[0])
+    return f"{title}: {subject}" if subject else title
+
+
 def _crash_title(evidence: list[NormalizedEvent]) -> str:
     ids = {event.event_id for event in evidence}
     if {1000, 1001}.issubset(ids):
-        return "Application crash and reporting sequence"
+        return _about("Application crash and reporting sequence", evidence)
     if 1000 in ids:
-        return "Application crash recorded"
-    return "Crash report recorded"
+        return _about("Application crash recorded", evidence)
+    return _about("Crash report recorded", evidence)
 
 
 def _crash_reason(evidence: list[NormalizedEvent]) -> str:
@@ -176,6 +208,36 @@ def _crash_reason(evidence: list[NormalizedEvent]) -> str:
     if {1000, 1001}.issubset(ids):
         return "Application Error and Windows Error Reporting records were temporally related; no causal claim is made."
     return "A crash-related provider record was observed; a reporting sequence is not established by this evidence."
+
+
+def _hang_title(evidence: list[NormalizedEvent]) -> str:
+    return _about("Program stopped responding", evidence)
+
+
+def _hang_reason(evidence: list[NormalizedEvent]) -> str:
+    return "Application Hang or Windows Error Reporting recorded that a program stopped responding; the logs do not establish why."
+
+
+REPORT_TIME_NOTE = "The time is that of the report, which may be later than the error itself."
+
+
+def _bugcheck_title(evidence: list[NormalizedEvent]) -> str:
+    return _about("Blue screen recorded", evidence)
+
+
+def _bugcheck_reason(evidence: list[NormalizedEvent]) -> str:
+    return f"Windows recorded that it stopped with a kernel error (blue screen) and this stop code. {REPORT_TIME_NOTE}"
+
+
+def _live_kernel_title(evidence: list[NormalizedEvent]) -> str:
+    return _about("Kernel error report without a restart", evidence)
+
+
+def _live_kernel_reason(evidence: list[NormalizedEvent]) -> str:
+    return (
+        "Windows reported a kernel or driver error (LiveKernelEvent) that it recovered from without a restart; "
+        f"this is not an application crash. {REPORT_TIME_NOTE}"
+    )
 
 
 def _service_title(evidence: list[NormalizedEvent]) -> str:
@@ -315,9 +377,39 @@ RULES = (
         "critical",
         120,
         _crash,
-        lambda event: _group_key(_host(event), _process(event)),
+        lambda event: _group_key(_host(event), _report_subject(event)),
         _crash_title,
         _crash_reason,
+    ),
+    Rule(
+        "windows.application.hang",
+        "application",
+        "warning",
+        120,
+        _hang,
+        lambda event: _group_key(_host(event), _report_subject(event)),
+        _hang_title,
+        _hang_reason,
+    ),
+    Rule(
+        "windows.system.bugcheck",
+        "system",
+        "critical",
+        300,
+        _bugcheck,
+        lambda event: _group_key(_host(event), _report_subject(event)),
+        _bugcheck_title,
+        _bugcheck_reason,
+    ),
+    Rule(
+        "windows.system.live-kernel",
+        "system",
+        "warning",
+        300,
+        _live_kernel,
+        lambda event: _group_key(_host(event), _report_subject(event)),
+        _live_kernel_title,
+        _live_kernel_reason,
     ),
     Rule(
         "windows.service.failure",
@@ -426,26 +518,18 @@ RULES = (
 # --- grouping ---------------------------------------------------------------
 
 
-def _event_sort_key(event: NormalizedEvent) -> tuple[bool, datetime, str]:
-    reliable_timestamp = event.timestamp is not None and event.timestamp_valid
-    return (
-        not reliable_timestamp,
-        event.timestamp if reliable_timestamp else datetime.max.replace(tzinfo=UTC),
-        event.id,
-    )
-
-
-Signature = tuple[str, str, int | None]
+Signature = tuple[str, str, int | None, ReportKind | None]
 
 
 def _signature(event: NormalizedEvent) -> Signature:
-    return (event.provider, event.channel, event.event_id)
+    return (event.provider, event.channel, event.event_id, _report_kind(event))
 
 
 def _matching(events: list[NormalizedEvent], predicate: Callable[[NormalizedEvent], bool]) -> list[NormalizedEvent]:
     """Filter events by a rule predicate, evaluating it once per distinct signature.
 
-    Every rule predicate depends only on provider, channel and event ID, so a
+    Every rule predicate depends only on provider, channel, event ID and the
+    kind of error report, so a
     100,000-event log with a few hundred signatures needs a few hundred
     predicate calls per rule instead of 100,000.
     """
@@ -486,7 +570,7 @@ def _windowed_groups(
     groups: list[Group] = []
     window = timedelta(seconds=window_seconds)
     for key in sorted(buckets):
-        ordered = sorted(buckets[key], key=_event_sort_key)
+        ordered = sorted(buckets[key], key=chronological_key)
         current: list[NormalizedEvent] = []
         for event in ordered:
             if not current or event.timestamp - current[0].timestamp <= window:
@@ -496,7 +580,7 @@ def _windowed_groups(
                 current = [event]
         if current:
             groups.append((key, current))
-    groups.extend((None, [event]) for event in sorted(isolated, key=_event_sort_key))
+    groups.extend((None, [event]) for event in sorted(isolated, key=chronological_key))
     return groups
 
 
@@ -525,10 +609,10 @@ def _compression_reasons(evidence: list[NormalizedEvent]) -> list[str]:
     timed = all(event.timestamp is not None and event.timestamp_valid for event in evidence)
     if len(evidence) > 1 and timed:
         seconds = int((evidence[-1].timestamp - evidence[0].timestamp).total_seconds())
-        reasons.append(f"{len(evidence)} evidence events occurred within {seconds} second(s).")
+        reasons.append(f"{len(evidence)} evidence events occurred within {_count(seconds, 'second')}.")
     signatures = _signatures(evidence)
     if len(signatures) < len(evidence):
-        reasons.append(f"Repeated signals compress from {len(evidence)} records to {len(signatures)} distinct signature(s).")
+        reasons.append(f"Repeated signals compress from {len(evidence)} records to {_count(len(signatures), 'distinct signature')}.")
     return reasons
 
 
@@ -624,7 +708,7 @@ def _campaigns_for(
             reasons=[
                 (
                     f"The same rule fired for the same known grouping dimensions in {len(run)} adjacent windows "
-                    f"(gaps of at most {window_seconds} second(s))."
+                    f"(gaps of at most {_count(window_seconds, 'second')})."
                 ),
                 "Each incident stays bounded by its rule span; the campaign only summarizes recurrence and makes no causal claim.",
             ],
@@ -663,7 +747,7 @@ def _incident_sort_key(incident: IncidentCluster) -> tuple[bool, datetime, str, 
 
 
 def correlate_with_campaigns(events: list[NormalizedEvent]) -> tuple[list[IncidentCluster], list[Campaign]]:
-    ordered = sorted(events, key=_event_sort_key)
+    ordered = sorted(events, key=chronological_key)
     incidents: list[IncidentCluster] = []
     campaigns: list[Campaign] = []
     consumed: set[str] = set()

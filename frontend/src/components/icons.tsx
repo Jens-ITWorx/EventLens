@@ -18,14 +18,18 @@ export type IconName =
   | "info"
   | "export"
   | "check"
-  | "privacy";
+  | "privacy"
+  | "motion"
+  | "keyboard"
+  | "close"
+  | "copy";
 
 type IconProps = SVGProps<SVGSVGElement> & { name: IconName; title?: string };
 
 const ICON_PROPS = {
   fill: "none",
   stroke: "currentColor",
-  strokeWidth: 1.8,
+  strokeWidth: 1.5,
   strokeLinecap: "round" as const,
   strokeLinejoin: "round" as const,
 };
@@ -104,6 +108,20 @@ export function Icon({ name, title, ...props }: IconProps) {
         <path {...ICON_PROPS} d="M12 8v5m0 3v.2" />
       </>
     ),
+    motion: <path {...ICON_PROPS} d="M3 12h3l3-7 4 14 3-7h5" />,
+    keyboard: (
+      <>
+        <rect {...ICON_PROPS} x="3" y="6" width="18" height="12" rx="2" />
+        <path {...ICON_PROPS} d="M7 10h.01M11 10h.01M15 10h.01M8 14h8" />
+      </>
+    ),
+    copy: (
+      <>
+        <rect {...ICON_PROPS} x="8" y="8" width="12" height="12" rx="2" />
+        <path {...ICON_PROPS} d="M16 8V5a1 1 0 0 0-1-1H5a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h3" />
+      </>
+    ),
+    close: <path {...ICON_PROPS} d="m6 6 12 12M18 6 6 18" />,
     "arrow-left": <path {...ICON_PROPS} d="m14 5-7 7 7 7" />,
     "arrow-right": <path {...ICON_PROPS} d="m10 5 7 7-7 7" />,
     reset: (
@@ -139,16 +157,15 @@ export function Icon({ name, title, ...props }: IconProps) {
   );
 }
 
-/** The canonical evidence-lens mark, shared by the browser package and topbar. */
+/**
+ * The mark is the evidence scale bent into an E: the L-shaped black and white ruler from forensic
+ * photography, with the one length that reacted in ninhydrin purple.
+ */
 export function EventLensMark(props: SVGProps<SVGSVGElement>) {
   return (
     <svg viewBox="0 0 64 64" aria-hidden="true" {...props}>
-      <circle cx="27" cy="27" r="16" fill="none" stroke="#65d9d0" strokeWidth="5" />
-      <path d="M16 29h22" fill="none" stroke="#dff8f5" strokeWidth="2.7" strokeLinecap="round" />
-      <circle cx="20" cy="29" r="2.4" fill="#65d9d0" />
-      <circle cx="27" cy="29" r="2.4" fill="#65d9d0" />
-      <circle cx="34" cy="29" r="2.4" fill="#65d9d0" />
-      <path d="m39 39 12 12" fill="none" stroke="#f4b860" strokeWidth="6" strokeLinecap="round" />
+      <path className="mark-ink" d="M8 8h12v48H8zM20 8h16v12H20zM40 8h16v12H40zM20 44h16v12H20zM40 44h16v12H40z" />
+      <path className="mark-accent" d="M24 26h24v12H24z" />
     </svg>
   );
 }

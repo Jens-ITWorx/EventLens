@@ -1,0 +1,36 @@
+.split-handle {
+  display: none;
+}
+@media (min-width: 981px) {
+  .event-main :is(.timeline-layout, .hunting-layout):has(.split-handle) {
+    --list-width: 60%;
+    grid-template-columns: minmax(0, var(--list-width)) 14px minmax(0, 1fr);
+    gap: 0;
+  }
+  .split-handle {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    align-self: stretch;
+    border: 0;
+    background: none;
+    cursor: col-resize;
+    touch-action: none;
+    padding: 0;
+    width: 14px;
+  }
+  .split-handle::after {
+    content: "";
+    border-radius: 2px;
+    width: 3px;
+    height: 32px;
+    background: var(--line-3);
+    transition:
+      height var(--fast),
+      background var(--fast);
+  }
+  .split-handle:is(:hover, :focus-visible, :active)::after {
+    background: var(--accent);
+    height: 56px;
+  }
+}
