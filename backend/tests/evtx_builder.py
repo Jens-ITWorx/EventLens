@@ -156,6 +156,50 @@ def build_evtx(chunks: list[list[Entry]]) -> bytes:
     return bytes(header) + b"".join(build_chunk(chunk) for chunk in chunks)
 
 
+def wrapped_log_with_duplicate(*, damaged: bool) -> bytes:
+    """Two chunks, tied times, and a repeated EventRecordID across the chunk boundary."""
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+
+    def row(number: int, second: int, logical_id: int) -> Entry:
+        moment = start + timedelta(seconds=second)
+        return number, moment, event(logical_id, moment, data=[("Item", str(number))])
+
+    # Keep a valid record header and checksums around the invalid BinXml token.
+    second = (2, start, b"\xff") if damaged else row(2, 0, 8)
+    return build_evtx([[row(3, 2, 9), row(4, 2, 10)], [row(1, 1, 9), second]])
+
+
+def mixed_log(count: int) -> bytes:
+    """Security, service and application records, including Python deferrals."""
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    chunks: list[list[Entry]] = []
+    for index in range(count):
+        if index % 40 == 0:
+            chunks.append([])
+        moment = start + timedelta(seconds=index // 3)
+        if index % 10 == 0:
+            provider, channel, kind = "Application Error", "Application", 1000
+            data = [("AppName", "sample.exe"), ("ExceptionCode", "c0000005")]
+        elif index % 5 == 0:
+            provider, channel, kind = "Service Control Manager", "System", 7031
+            data = [("param1", "Example Service"), ("param2", "1")]
+        else:
+            provider, channel = "Microsoft-Windows-Security-Auditing", "Security"
+            kind = 4624 if index % 4 == 0 else 4625
+            data = [
+                ("TargetUserName", f"user{index % 50}"),
+                ("IpAddress", f"192.0.2.{1 + index % 250}"),
+                ("LogonType", "3"),
+                ("AuthenticationPackageName", "NTLM"),
+            ]
+        item = event(
+            index + 1, moment, provider=provider, channel=channel, event_id=kind,
+            computer=f"HOST-{index % 7}.example.test", data=data,
+        )
+        chunks[-1].append((index + 1, moment, item))
+    return build_evtx(chunks)
+
+
 def simple_log(chunks: int = 3, per_chunk: int = 10, *, start: datetime | None = None) -> bytes:
     """``chunks * per_chunk`` records, one second apart, ids from 1."""
     begin = start or datetime(2026, 1, 1, tzinfo=UTC)

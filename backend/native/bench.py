@@ -4,10 +4,11 @@ Run from backend/ with the extension installed:
 
     python native/bench.py                      # 100,000 synthetic Security records
     python native/bench.py path/to/file.evtx    # plus end-to-end parses of real files
+    python native/bench.py --batches            # synthetic EVTX only, production limits, wall p95
 
 The synthetic part times only "JSON text -> NormalizedEvent" (the work the
 extension replaces).  The EVTX part times parse_evtx_source end to end with
-the 8 s budget lifted, then correlation of the result.  Both paths run in
+the parser time budget lifted, then correlation of the result. Both paths run in
 interleaved rounds (BENCH_ROUNDS, default 5); times are median CPU seconds of
 this process and the speedup is the median per-round ratio.  BENCH_PAUSE_GC=1
 pauses Python's cyclic garbage collector while timing.
@@ -16,15 +17,16 @@ pauses Python's cyclic garbage collector while timing.
 import gc
 import io
 import json
+import math
 import os
 import statistics
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-import eventlens_native as native
 
 from app import parser
 from app.correlate import correlate_with_campaigns
@@ -127,6 +129,8 @@ def compare(python_function, native_function, rounds: int = ROUNDS):
 
 
 def bench_synthetic(count: int = 100_000) -> None:
+    import eventlens_native as native
+
     texts = synthetic_records(count)
 
     def python_path():
@@ -145,6 +149,8 @@ def bench_synthetic(count: int = 100_000) -> None:
 
 
 def bench_evtx(path: Path) -> None:
+    import eventlens_native as native
+
     data = path.read_bytes()
     parser.MAX_PARSE_SECONDS = 600.0  # measure the whole file, not the budget
 
@@ -164,7 +170,73 @@ def bench_evtx(path: Path) -> None:
     print(f"  correlate (unchanged):                {correlate_seconds:6.2f} s")
 
 
+def p95(samples: list[float]) -> float:
+    """Nearest rank, without interpolating between slow batches."""
+    return sorted(samples)[math.ceil(0.95 * len(samples)) - 1]
+
+
+def bench_batch(data: bytes, count: int, rounds: int) -> None:
+    """Time one parse per sample. Verify every output outside the timed interval."""
+    wall = {"0": [], "1": []}
+    cpu = {"0": [], "1": []}
+    reference = None
+    for pair in range(-2, rounds):
+        for flag in ("01" if pair % 2 == 0 else "10"):
+            gc.collect()
+            with patch.dict(os.environ, EVENTLENS_NATIVE_NORMALIZER=flag):
+                if parser.native_normalizer_active() != (flag == "1"):
+                    raise RuntimeError("Requested normalizer unavailable")
+                started = time.perf_counter()
+                cpu_start = time.process_time()
+                result = parser.parse_evtx_bytes(data)
+                cpu_seconds = time.process_time() - cpu_start
+                seconds = time.perf_counter() - started
+            if result.status != "complete" or len(result.events) != count or result.issues:
+                raise RuntimeError(f"Incomplete batch: {result.status}, {result.truncation_reason}")
+            output = (
+                replace(result, events=[], duration_ms=0),
+                [event.model_dump_json() for event in result.events],
+            )
+            if reference is None:
+                reference = output
+            elif reference != output:
+                raise RuntimeError("Batch output differs from Python reference")
+            del result, output
+            if pair >= 0:
+                wall[flag].append(seconds)
+                cpu[flag].append(cpu_seconds)
+
+    print(f"{count:,} events, {len(data) / 2**20:.1f} MiB, {rounds} pairs after 2 warmups, 0 errors")
+    for flag, name in (("0", "Python"), ("1", "native")):
+        median = statistics.median(wall[flag])
+        print(
+            f"  {name}: wall median {median:.4f} s, p95 {p95(wall[flag]):.4f} s, "
+            f"median CPU {statistics.median(cpu[flag]):.4f} s, {count / median:,.0f} events/s"
+        )
+    ratios = [a / b for a, b in zip(wall["0"], wall["1"], strict=True)]
+    print(f"  paired wall speedup {statistics.median(ratios):.2f}x, p95 ratio {p95(wall['0']) / p95(wall['1']):.2f}x")
+
+
+def bench_batches() -> None:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+    from evtx_builder import mixed_log
+
+    rounds = int(os.environ.get("BENCH_ROUNDS", "40"))
+    if rounds < 20 or PAUSE_GC:
+        raise SystemExit("Batch p95 needs BENCH_ROUNDS >= 20 and normal GC")
+    for count in (40, 2_000, 20_000):
+        bench_batch(mixed_log(count), count, rounds)
+
+
 if __name__ == "__main__":
+    with patch.dict(os.environ, EVENTLENS_NATIVE_NORMALIZER="1"):
+        if not parser.native_normalizer_active():
+            raise SystemExit("The eventlens_native extension is required for comparison")
+    if "--batches" in sys.argv[1:]:
+        if sys.argv[1:] != ["--batches"]:
+            raise SystemExit("--batches accepts no files or other arguments")
+        bench_batches()
+        sys.exit(0)
     print(f"cyclic GC {'paused' if PAUSE_GC else 'enabled'}; medians of {ROUNDS} interleaved rounds, CPU seconds")
     bench_synthetic()
     for argument in sys.argv[1:]:

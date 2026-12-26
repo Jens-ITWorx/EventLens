@@ -34,7 +34,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-curl --fail --silent --show-error --location "${fixture_url}" --output "${work}/security.evtx"
+curl --fail --silent --show-error --location --retry 5 --retry-all-errors "${fixture_url}" --output "${work}/security.evtx"
 echo "${fixture_sha256}  ${work}/security.evtx" | sha256sum --check --status
 
 docker run --detach --name "${name}" --network none --read-only \

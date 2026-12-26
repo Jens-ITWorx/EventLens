@@ -12,6 +12,7 @@ from evtx_builder import (
     build_evtx,
     event,
     simple_log,
+    wrapped_log_with_duplicate,
 )
 
 from app import parser
@@ -135,6 +136,20 @@ def test_events_are_returned_in_time_order_for_a_wrapped_log():
 def test_events_with_the_same_time_keep_their_record_order():
     entries = [(number, START, event(number, START)) for number in (9, 10, 11)]
     assert [item.id for item in parse_evtx_bytes(build_evtx([entries])).events] == ["9", "10", "11"]
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_duplicate_ids_follow_read_order_before_chronological_sort(damaged):
+    result = parse_evtx_bytes(wrapped_log_with_duplicate(damaged=damaged))
+    expected = [("9-duplicate-2", "1"), ("9", "3"), ("10", "4")]
+    if not damaged:
+        expected.insert(0, ("8", "2"))
+    assert [(e.id, e.fields["EventData.Item"]) for e in result.events] == expected
+    assert (result.expected_records, result.records_seen) == (4, len(expected))
+    assert result.status == ("partial" if damaged else "complete")
+    assert result.skipped_records == result.missing_records == int(damaged)
+    assert codes(result) == ({"records_unreadable"} if damaged else set())
+    assert result.missing_start == result.missing_end == (START if damaged else None)
 
 
 def test_a_file_without_any_readable_chunk_is_rejected():

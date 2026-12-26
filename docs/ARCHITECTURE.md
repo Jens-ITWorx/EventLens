@@ -103,6 +103,16 @@ The EVTX parser is already native Rust (`evtx`, single-threaded per upload), and
 
 Privacy and redaction are unaffected: the extension produces the same `NormalizedEvent` values, never logs record content and keeps nothing beyond the current parse.
 
+### Synthetic batch qualification
+
+The in-memory EVTX tests cover two wrapped chunks, tied timestamps, a repeated `EventRecordID` in the payload and a malformed BinXml token inside a valid chunk. The Python reference returns `8, 9-duplicate-2, 9, 10` in chronological order. Damage removes only `8` and yields a partial result with one missing record. The native suite also checks the event limit, rejection of a malformed header, field order and all parse metadata except elapsed time.
+
+For a dedicated measurement slot, use the same revision, locked dependencies and release wheel for both paths. From `backend/`, run `python native/bench.py --batches`. This mode takes no files. It generates 40, 2,000 and 20,000 records in memory with 80% Security, 10% service failures and 10% application errors that defer to Python. It times a single parse at a time with the normal upload and parser limits. Fixture generation, collection and output checks are outside the timed interval. The results describe parser latency only.
+
+After two warmup pairs per size, 40 measured pairs alternate which path runs first. Record the SHA, host, Python and wheel versions, sample count, median CPU and wall time, nearest-rank wall p95 and throughput. Stop on a missing extension, incomplete parse or any output difference. Repeat with `BENCH_ROUNDS=100` on a quiet host before acting on a marginal p95 change. Keep Python for work without a repeatable material gain. Use `EVENTLENS_NATIVE_NORMALIZER=0` for fallback if parity fails or the tail regresses.
+
+CI runs the native comparison with the release wheel on every change. Batch timings have not been measured yet; the CPU results below predate this mode and provide historical context only.
+
 ### Measurements
 
 `backend/native/bench.py` runs both paths in five interleaved rounds and reports median CPU seconds and the median per-round speedup (the measuring host was a heavily shared Docker VM, so absolute times are inflated and wall times swung by up to 6x; the interleaved ratios were stable). Python 3.12 on Alpine, as in the production image, December 2026:

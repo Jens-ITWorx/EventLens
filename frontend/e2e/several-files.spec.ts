@@ -18,20 +18,8 @@ def item(number):
                                  channel="${channel}", computer="${computer}", data=data)
 sys.stdout.buffer.write(build_evtx([[item(number) for number in range(1, 7)]]))
 `;
-  const command = [
-    "-m",
-    "uv",
-    "run",
-    "--directory",
-    "../backend",
-    "--locked",
-    "--extra",
-    "dev",
-    "python",
-    "-c",
-    script,
-  ];
-  return execFileSync("python", command);
+  // The fixture builder uses only the standard library.
+  return execFileSync("python", ["-c", script], { cwd: "../backend" });
 }
 
 test("two logs share one timeline, and the investigation can be saved and resumed", async ({ page }) => {

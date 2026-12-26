@@ -3,6 +3,11 @@ import { defineConfig } from "@playwright/test";
 const port = Number(process.env.EVENTLENS_E2E_PORT ?? 4173);
 if (!(Number.isInteger(port) && port > 0 && port <= 65535)) throw new Error("Invalid EventLens test port");
 const baseURL = "http://127.0.0.1:" + port;
+// CI already synced the locked runtime. Keep local runs self-contained on every platform.
+const serverPython =
+  process.env.EVENTLENS_E2E_SYNCED === "1"
+    ? ".venv/bin/python"
+    : "python -m uv run --locked --extra dev python";
 
 export default defineConfig({
   testDir: "./e2e",
@@ -20,11 +25,9 @@ export default defineConfig({
   // As in production: the backend serves the built frontend from one origin, with its own security headers.
   // `npm run test:e2e` builds first; a dev server would also test Vite's on-demand compilation.
   webServer: {
-    command:
-      "python -m uv run --directory backend --locked --extra dev python -m uvicorn app.main:app --host 127.0.0.1 --port " +
-      port,
+    command: serverPython + " -m uvicorn app.main:app --host 127.0.0.1 --port " + port,
     env: { EVENTLENS_FRONTEND_DIR: "../frontend/dist" },
-    cwd: "..",
+    cwd: "../backend",
     url: baseURL + "/health",
     reuseExistingServer: false,
     timeout: 120_000,

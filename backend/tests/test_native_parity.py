@@ -11,10 +11,12 @@ import io
 import json
 import os
 import random
+from dataclasses import replace
 from datetime import UTC
 from pathlib import Path
 
 import pytest
+from evtx_builder import mixed_log, wrapped_log_with_duplicate
 
 from app import parser
 from app.normalize import event_from_native, normalize_record
@@ -284,9 +286,28 @@ def assert_same_parse(native_result, python_result) -> None:
     assert len(native_result.events) == len(python_result.events)
     for native_event, python_event in zip(native_result.events, python_result.events, strict=True):
         assert_identical(native_event, python_event)
-    assert native_result.issues == python_result.issues
-    for name in ("truncated", "status", "truncation_reason", "records_seen", "skipped_records"):
-        assert getattr(native_result, name) == getattr(python_result, name), name
+    # Compare all parse metadata, including missing intervals and normalized size.
+    assert replace(native_result, events=[], duration_ms=0) == replace(python_result, events=[], duration_ms=0)
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_synthetic_wrapped_log_matches_python(damaged, monkeypatch):
+    data = wrapped_log_with_duplicate(damaged=damaged)
+    assert_same_parse(*parse_both(data, monkeypatch))
+    assert_same_parse(*parse_both(data, monkeypatch, max_events=2))
+
+
+def test_benchmark_mix_exercises_native_and_deferred_records(monkeypatch):
+    data = mixed_log(40)
+    kinds = [item[2] for item in native.NativeRecords(io.BytesIO(data), parser.MAX_RECORD_JSON_BYTES)]
+    assert kinds.count(native.KIND_NORMALIZED) == 36
+    assert kinds.count(native.KIND_RAW) == 4
+    assert_same_parse(*parse_both(data, monkeypatch))
+
+
+def test_malformed_header_is_rejected_on_both_paths(monkeypatch):
+    for outcome in parse_both(b"bad", monkeypatch):
+        assert isinstance(outcome, parser.EvtxParseError)
 
 
 @pytest.mark.skipif(not evtx_files(), reason="needs EVENTLENS_EVTX_FIXTURE or EVENTLENS_PARITY_EVTX_DIR")
