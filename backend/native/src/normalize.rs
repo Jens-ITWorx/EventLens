@@ -391,6 +391,16 @@ fn classify(provider: &str, event_id: Option<u64>, channel: &str) -> R<&'static 
     if log_cleared || (security_audit && id_in(&ACCOUNT_CHANGE_EVENT_IDS)) {
         return Ok("security");
     }
+    // Rare, and their summaries depend on more fields: Python only.
+    if (security_audit && event_id == Some(4698))
+        || (provider_fold == "microsoft-windows-taskscheduler"
+            && channel_fold == "microsoft-windows-taskscheduler/operational"
+            && event_id == Some(106))
+        || (provider_fold == "microsoft-windows-windows defender"
+            && channel_fold == "microsoft-windows-windows defender/operational")
+    {
+        return Err(Defer);
+    }
     // Error records (crash, hang, blue screen) are told apart by their fields;
     // they are rare, so that logic lives in Python only.
     if matches!(
@@ -463,6 +473,11 @@ fn summarize(
             first_field(fields, &["EventData.param1", "UserData.param1", "service"]),
             &|s| format!("{s} terminated unexpectedly"),
             "Service failure recorded",
+        ),
+        ("authentication", Some(4624)) => with(
+            first_field(fields, &["EventData.TargetUserName", "TargetUserName"]),
+            &|s| format!("Successful sign-in for {s}"),
+            "Successful sign-in recorded",
         ),
         ("authentication", Some(4625)) => with(
             first_field(fields, &["EventData.TargetUserName", "TargetUserName"]),

@@ -24,7 +24,11 @@ for (const [width, height] of [
   test(`content fits at ${width}px`, async ({ page }) => {
     await openDemo(page, width, height);
     // The program name comes last in a crash title, so cutting the title off hides what crashed.
-    expect(await clipped(page.locator(".register-title strong"))).toEqual([]);
+    expect(await clipped(page.locator(".register-title :is(strong, .register-overlap)"))).toEqual([]);
+
+    await page.goto("/#hunting");
+    await expect(page.locator(".hunting-result").first()).toBeVisible();
+    expect(await clipped(page.locator(".result-main > span"))).toEqual([]);
 
     await page.goto("/#reports");
     const stats = page.locator(".redaction-stats");

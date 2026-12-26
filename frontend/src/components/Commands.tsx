@@ -76,6 +76,7 @@ export function Commands({
   onOpen,
   onHunt,
   onClear,
+  onSave,
   bookmarks,
 }: {
   onClose: () => void;
@@ -83,6 +84,7 @@ export function Commands({
   onOpen: () => void;
   onHunt: (query: Partial<HuntingState>) => void;
   onClear?: () => void;
+  onSave: () => void;
   bookmarks: EventItem[];
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -96,7 +98,7 @@ export function Commands({
     return () => node.close();
   }, []);
   const commands: Command[] = [
-    { label: "Open Windows event log", run: onOpen },
+    { label: "Open Windows event log or saved investigation", run: onOpen },
     ...WORKSPACES.map((w) => ({ label: "Go to " + WORKSPACE_LABELS[w], run: () => onNavigate(w) })),
   ];
   if (onClear)
@@ -105,6 +107,7 @@ export function Commands({
       { label: "Find critical events", run: () => onHunt({ level: "critical" }) },
       { label: "Find linked evidence", run: () => onHunt({ incidentOnly: true }) },
       { label: "Show bookmarks (" + bookmarks.length + ")", run: () => onHunt({ bookmarkedOnly: true }) },
+      { label: "Save investigation", run: onSave },
       { label: "Clear investigation", run: onClear },
     );
   const matches = commands.filter((c) => c.label.toLowerCase().includes(query.trim().toLowerCase()));

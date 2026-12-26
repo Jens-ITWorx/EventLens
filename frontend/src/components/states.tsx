@@ -66,8 +66,8 @@ export function EmptyState({
           <div className="workflow-scale" aria-hidden="true">
             <span className="workflow-marker" />
           </div>
-          <strong>Drop an .evtx file here</strong>
-          <span>One Windows event log, up to 50 MiB</span>
+          <strong>Drop .evtx files here</strong>
+          <span>One or more Windows event logs, together up to 50 MiB, or a saved investigation</span>
           <div className="empty-actions">
             <button type="button" className="primary-button" onClick={onOpen} disabled={attempt.loading}>
               <Icon name="upload" />
@@ -113,12 +113,14 @@ export function EmptyState({
 export function PartialAnalysisWarning({
   parse,
   timestampDisplay,
+  files,
 }: {
+  files?: number;
   parse?: ParseStats | null;
   timestampDisplay: TimestampDisplay;
 }) {
   if (!parse || parse.status !== "partial") return null;
-  const missing = missingRecordsText(parse, timestampDisplay);
+  const missing = missingRecordsText(parse, timestampDisplay, files);
   return (
     <section className="partial-warning" role="alert" aria-live="assertive">
       <Icon name="warning" />

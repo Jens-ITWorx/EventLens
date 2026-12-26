@@ -1,4 +1,5 @@
 import hashlib
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -12,7 +13,11 @@ from .models import (
     chronological_key,
 )
 from .normalize import (
+    DEFENDER_DETECTIONS,
+    DEFENDER_DISABLED,
+    DEFENDER_FAILED_ACTIONS,
     ReportKind,
+    is_defender,
     is_dns_client,
     is_event_log,
     is_kernel_general,
@@ -20,9 +25,11 @@ from .normalize import (
     is_log_cleared,
     is_security_audit,
     is_service_control_manager,
+    is_task_registered,
     report_kind,
     report_subject,
 )
+from .scripts import marked_by_powershell, script_techniques, suspicious_script
 
 TitleBuilder = Callable[[list[NormalizedEvent]], str]
 ReasonBuilder = Callable[[list[NormalizedEvent]], str]
@@ -33,6 +40,8 @@ MAX_TITLE_CHARS = 256
 FALLBACK_RULE_ID = "windows.generic.attention"
 FALLBACK_WINDOW_SECONDS = 300
 SPRAY_MIN_DISTINCT_ACCOUNTS = 3
+GUESSES_BEFORE_SUCCESS = 5
+LOCAL_ADDRESSES = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1"})
 SEVERITY_RANK: dict[str, int] = {"info": 0, "warning": 1, "error": 2, "critical": 3}
 LEVEL_SEVERITY: dict[str, Severity] = {"critical": "critical", "error": "error", "warning": "warning"}
 
@@ -48,6 +57,9 @@ class Rule:
     title_for: TitleBuilder
     reason_for: ReasonBuilder
     accept: GroupFilter | None = None
+    severity_for: Callable[[list[NormalizedEvent]], Severity] | None = None
+    # Replaces grouping by key and window for a rule that looks for an order of events.
+    groups_for: Callable[[list[NormalizedEvent], int], list[Group]] | None = None
 
 
 def _count(number: int, singular: str, plural: str | None = None) -> str:
@@ -153,6 +165,22 @@ def _dns_timeout(event: NormalizedEvent) -> bool:
 
 def _failed_logon(event: NormalizedEvent) -> bool:
     return is_security_audit(event.provider, event.channel) and event.event_id == 4625
+
+
+def _sign_in(event: NormalizedEvent) -> bool:
+    return is_security_audit(event.provider, event.channel) and event.event_id in {4624, 4625}
+
+
+def _task_registered(event: NormalizedEvent) -> bool:
+    return is_task_registered(event.provider, event.channel, event.event_id)
+
+
+def _defender_detection(event: NormalizedEvent) -> bool:
+    return is_defender(event.provider, event.channel) and event.event_id in DEFENDER_DETECTIONS
+
+
+def _defender_disabled(event: NormalizedEvent) -> bool:
+    return is_defender(event.provider, event.channel) and event.event_id in DEFENDER_DISABLED
 
 
 def _account_lockout(event: NormalizedEvent) -> bool:
@@ -297,6 +325,133 @@ def _spray_reason(evidence: list[NormalizedEvent]) -> str:
     return (
         f"Security Auditing reported failed sign-ins (4625) for {_distinct_accounts(evidence)} distinct accounts "
         "from the same known source address on the same host; this pattern is consistent with, but does not prove, password spraying."
+    )
+
+
+def _guessed_by_account(evidence: list[NormalizedEvent]) -> bool:
+    return len({(_account(event) or "").casefold() for event in evidence}) == 1
+
+
+def _guessed_title(evidence: list[NormalizedEvent]) -> str:
+    account = _account(evidence[-1])
+    title = "repeated failures" if _guessed_by_account(evidence) else "failures from one source"
+    return f"Successful sign-in after {title}" + (f": {account}" if account else "")
+
+
+def _guessed_reason(evidence: list[NormalizedEvent]) -> str:
+    failures = evidence[:-1]
+    if _guessed_by_account(evidence):
+        subject = f"{len(failures)} failed sign-ins (4625) for the same known account"
+    else:
+        subject = (
+            f"{len(failures)} failed sign-ins (4625) for {_count(_distinct_accounts(failures), 'distinct account')} "
+            "from the same known source address"
+        )
+    return (
+        f"Security Auditing reported {subject}, followed by a successful sign-in (4624) on the same host. "
+        "This is consistent with a guessed password but does not prove it: mistyping a password leaves the same trace."
+    )
+
+
+def _remote_address(event: NormalizedEvent) -> str | None:
+    address = _source_ip(event)
+    return None if address in LOCAL_ADDRESSES else address
+
+
+def _guessed_groups(events: list[NormalizedEvent], window_seconds: int) -> list[Group]:
+    """Failed sign-ins and the successful one that ends them, within one bounded window.
+
+    The window is measured back from the success, so an earlier failure never
+    pushes later ones out.  Failures are followed per account and, for a password
+    tried on many accounts, per source address.
+    """
+    window = timedelta(seconds=window_seconds)
+    explained: set[str] = set()
+    groups: list[Group] = []
+    for name, dimension in (("account", _account), ("address", _remote_address)):
+        pending: dict[str, deque[NormalizedEvent]] = {}
+        found: list[Group] = []
+        for event in events:
+            key = _group_key(_host(event), dimension(event))
+            if key is None or event.timestamp is None or not event.timestamp_valid:
+                continue
+            if event.event_id == 4625:
+                pending.setdefault(key, deque()).append(event)
+                continue
+            failures = pending.pop(key, deque())
+            while failures and event.timestamp - failures[0].timestamp > window:
+                failures.popleft()
+            if len(failures) >= GUESSES_BEFORE_SUCCESS and event.id not in explained:
+                explained.add(event.id)
+                found.append((f"{name}|{key}", [*failures, event]))
+        groups.extend(sorted(found, key=lambda group: group[0] or ""))
+    return groups
+
+
+def _task(event: NormalizedEvent) -> str | None:
+    return _dimension(_field(event, "EventData.TaskName"))
+
+
+def _windows_task(evidence: list[NormalizedEvent]) -> bool:
+    return (_task(evidence[0]) or "").casefold().startswith("\\microsoft\\")
+
+
+def _task_title(evidence: list[NormalizedEvent]) -> str:
+    task = _task(evidence[0])
+    return f"Scheduled task registered: {task}" if task else "Scheduled task registered"
+
+
+def _task_reason(evidence: list[NormalizedEvent]) -> str:
+    reason = "Windows recorded that a scheduled task was registered (Security 4698 or TaskScheduler 106)"
+    if _windows_task(evidence):
+        return f"{reason} in the folder that Windows uses for its own tasks; that name does not prove where it came from."
+    return f"{reason}. A task can start a program again after a restart; registration alone is not evidence of malice."
+
+
+def _threat(event: NormalizedEvent) -> str | None:
+    return _dimension(_field(event, "EventData.Threat Name"))
+
+
+def _detection_failed(evidence: list[NormalizedEvent]) -> bool:
+    return any(event.event_id in DEFENDER_FAILED_ACTIONS for event in evidence)
+
+
+def _detection_title(evidence: list[NormalizedEvent]) -> str:
+    return f"Defender detected {_threat(evidence[0]) or 'a threat'}"
+
+
+def _detection_reason(evidence: list[NormalizedEvent]) -> str:
+    if _detection_failed(evidence):
+        outcome = "an action against it failed (1118/1119), so it may still be present"
+    elif any(event.event_id == 1117 for event in evidence):
+        outcome = "an action was recorded (1117); its fields say which"
+    else:
+        outcome = "no action against it is recorded in this window"
+    return f"Microsoft Defender reported malware or unwanted software; {outcome}."
+
+
+def _disabled_title(_evidence: list[NormalizedEvent]) -> str:
+    return "Defender protection turned off"
+
+
+def _disabled_reason(_evidence: list[NormalizedEvent]) -> str:
+    return (
+        "Microsoft Defender recorded that part of its protection was turned off (5001/5010/5012). "
+        "The record does not say by whom; installing another antivirus program also causes it."
+    )
+
+
+def _script_title(evidence: list[NormalizedEvent]) -> str:
+    return "Suspicious PowerShell script" if len(evidence) == 1 else "Suspicious PowerShell scripts"
+
+
+def _script_reason(evidence: list[NormalizedEvent]) -> str:
+    findings = list(dict.fromkeys(name for event in evidence for name in script_techniques(event)))
+    if any(marked_by_powershell(event) for event in evidence):
+        findings.append("was marked as suspicious by PowerShell itself")
+    return (
+        f"A logged script block (4104) {'; '.join(findings)}. "
+        "Installers and administration scripts can do the same; read the script before drawing a conclusion."
     )
 
 
@@ -463,6 +618,17 @@ RULES = (
         accept=lambda evidence: _distinct_accounts(evidence) >= SPRAY_MIN_DISTINCT_ACCOUNTS,
     ),
     Rule(
+        "windows.auth.success-after-failures",
+        "authentication",
+        "error",
+        600,
+        _sign_in,
+        lambda event: _group_key(_host(event), _account(event)),
+        _guessed_title,
+        _guessed_reason,
+        groups_for=_guessed_groups,
+    ),
+    Rule(
         "windows.auth.account-lockout",
         "authentication",
         "warning",
@@ -481,6 +647,48 @@ RULES = (
         lambda event: _group_key(_host(event)),
         _account_change_title,
         _account_change_reason,
+    ),
+    Rule(
+        "windows.task.registered",
+        "security",
+        "warning",
+        300,
+        _task_registered,
+        lambda event: _group_key(_host(event), _task(event)),
+        _task_title,
+        _task_reason,
+        severity_for=lambda evidence: "info" if _windows_task(evidence) else "warning",
+    ),
+    Rule(
+        "windows.defender.detection",
+        "security",
+        "error",
+        300,
+        _defender_detection,
+        lambda event: _group_key(_host(event), _threat(event)),
+        _detection_title,
+        _detection_reason,
+        severity_for=lambda evidence: "critical" if _detection_failed(evidence) else "error",
+    ),
+    Rule(
+        "windows.defender.disabled",
+        "security",
+        "error",
+        300,
+        _defender_disabled,
+        lambda event: _group_key(_host(event)),
+        _disabled_title,
+        _disabled_reason,
+    ),
+    Rule(
+        "windows.powershell.suspicious-script",
+        "security",
+        "warning",
+        300,
+        suspicious_script,
+        lambda event: _group_key(_host(event)),
+        _script_title,
+        _script_reason,
     ),
     Rule(
         "windows.system.startup",
@@ -518,25 +726,25 @@ RULES = (
 # --- grouping ---------------------------------------------------------------
 
 
-Signature = tuple[str, str, int | None, ReportKind | None]
+Signature = tuple[str, str, int | None, ReportKind | None, bool]
 
 
 def _signature(event: NormalizedEvent) -> Signature:
-    return (event.provider, event.channel, event.event_id, _report_kind(event))
+    return (event.provider, event.channel, event.event_id, _report_kind(event), suspicious_script(event))
 
 
-def _matching(events: list[NormalizedEvent], predicate: Callable[[NormalizedEvent], bool]) -> list[NormalizedEvent]:
+def _matching(
+    signed: list[tuple[Signature, NormalizedEvent]], predicate: Callable[[NormalizedEvent], bool]
+) -> list[NormalizedEvent]:
     """Filter events by a rule predicate, evaluating it once per distinct signature.
 
-    Every rule predicate depends only on provider, channel, event ID and the
-    kind of error report, so a
-    100,000-event log with a few hundred signatures needs a few hundred
+    Every rule predicate depends only on provider, channel, event ID, the
+    kind of error report and the verdict on a script block, so a 100,000-event log with a few hundred signatures needs a few hundred
     predicate calls per rule instead of 100,000.
     """
     verdicts: dict[Signature, bool] = {}
     matched: list[NormalizedEvent] = []
-    for event in events:
-        signature = _signature(event)
+    for signature, event in signed:
         verdict = verdicts.get(signature)
         if verdict is None:
             verdict = verdicts[signature] = predicate(event)
@@ -588,8 +796,11 @@ def _always(_event: NormalizedEvent) -> bool:
     return True
 
 
-def _groups_for_rule(events: list[NormalizedEvent], rule: Rule) -> list[Group]:
-    groups = _windowed_groups(_matching(events, rule.predicate), _always, rule.key, rule.window_seconds)
+def _groups_for_rule(signed: list[tuple[Signature, NormalizedEvent]], rule: Rule) -> list[Group]:
+    matched = _matching(signed, rule.predicate)
+    if rule.groups_for is not None:
+        return rule.groups_for(matched, rule.window_seconds)
+    groups = _windowed_groups(matched, _always, rule.key, rule.window_seconds)
     if rule.accept is None:
         return groups
     return [group for group in groups if rule.accept(group[1])]
@@ -624,7 +835,7 @@ def _build(rule: Rule, evidence: list[NormalizedEvent]) -> IncidentCluster:
         end=evidence[-1].timestamp,
         title=_bounded_title(rule.title_for(evidence), "Correlated evidence"),
         category=rule.category,
-        severity=rule.severity,
+        severity=rule.severity_for(evidence) if rule.severity_for else rule.severity,
         reasons=[rule.reason_for(evidence), *_compression_reasons(evidence)],
         evidence_event_ids=[event.id for event in evidence],
         original_count=len(evidence),
@@ -748,11 +959,12 @@ def _incident_sort_key(incident: IncidentCluster) -> tuple[bool, datetime, str, 
 
 def correlate_with_campaigns(events: list[NormalizedEvent]) -> tuple[list[IncidentCluster], list[Campaign]]:
     ordered = sorted(events, key=chronological_key)
+    signed = [(_signature(event), event) for event in ordered]
     incidents: list[IncidentCluster] = []
     campaigns: list[Campaign] = []
     consumed: set[str] = set()
     for rule in RULES:
-        keyed = [(key, _build(rule, group)) for key, group in _groups_for_rule(ordered, rule)]
+        keyed = [(key, _build(rule, group)) for key, group in _groups_for_rule(signed, rule)]
         for _, incident in keyed:
             consumed.update(incident.evidence_event_ids)
         incidents.extend(incident for _, incident in keyed)

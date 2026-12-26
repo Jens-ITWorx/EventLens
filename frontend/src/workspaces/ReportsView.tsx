@@ -5,6 +5,7 @@ import { redactionTiles } from "../redact";
 import { reportScopes, type ReportScope } from "../reportScope";
 import "../reports.css";
 import type { Analysis, EventItem } from "../types";
+import { MAX_NOTES } from "../investigation";
 import { missingRecordsText } from "../app/completeness";
 import { formatBytes, formatDateTime, sourceLabel, statusLabel } from "../app/format";
 import type { TimestampDisplay } from "../app/model";
@@ -32,6 +33,8 @@ export function ReportsView({
   incident,
   retryRedaction,
   onRedactionChange,
+  onSave,
+  saveNotice,
   timestampDisplay,
   onOpenFile,
   onDemo,
@@ -39,6 +42,8 @@ export function ReportsView({
   data: Analysis | null;
   redactExports: boolean;
   onRedactionChange: (value: boolean) => void;
+  onSave: () => void;
+  saveNotice: string;
   timestampDisplay: TimestampDisplay;
   onOpenFile: () => void;
   onDemo: () => void;
@@ -340,17 +345,42 @@ export function ReportsView({
               <summary>Investigation notes{notes ? " · In memory" : ""}</summary>
               <label className="report-choice">
                 <span>
-                  Session only. Notes are excluded from all downloads and cleared when this investigation closes.
+                  Notes are never part of a report. They are cleared when this investigation closes, unless you save it.
                 </span>
                 <textarea
                   aria-label="Investigation notes"
-                  maxLength={4000}
+                  maxLength={MAX_NOTES}
                   rows={4}
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
                 />
               </label>
             </details>
+          </section>
+          <section className="report-card panel" aria-labelledby="save-heading">
+            <div className="section-heading">
+              <div>
+                <h2 id="save-heading">Save investigation</h2>
+              </div>
+            </div>
+            <p>
+              Continue later or on another computer: the file holds this analysis, your bookmarks and your notes. Open
+              it like an event log. EventLens keeps no copy.
+            </p>
+            <p className="warning-copy">
+              This file is not redacted. Keep it for yourself; share a redacted report instead.
+            </p>
+            <div className="export-actions">
+              <button type="button" className="secondary-button" onClick={onSave}>
+                <Icon name="export" />
+                Save investigation
+              </button>
+            </div>
+            {saveNotice && (
+              <p role="status" className="report-feedback">
+                {saveNotice}
+              </p>
+            )}
           </section>
         </div>
         <div className="report-column report-side">
@@ -381,7 +411,27 @@ export function ReportsView({
                 <dt>Campaigns</dt>
                 <dd>{(data.campaigns ?? []).length.toLocaleString("en-US")}</dd>
               </div>
-              {data.source_info ? (
+              {data.sources?.length ? (
+                <div className="source-hash">
+                  <dt>Files</dt>
+                  <dd>
+                    <ol className="source-files">
+                      {data.sources.map((file, index) => (
+                        <li key={index}>
+                          <b>{file.name}</b>
+                          <small>
+                            {file.parsed_events.toLocaleString("en-US")} events · {formatBytes(file.size_bytes)}
+                            {file.status === "partial" ? " · Partial" : ""}
+                          </small>
+                          <code title="SHA-256 of the uploaded bytes, computed in memory before parsing">
+                            {file.sha256}
+                          </code>
+                        </li>
+                      ))}
+                    </ol>
+                  </dd>
+                </div>
+              ) : data.source_info ? (
                 <div className="source-hash">
                   <dt>Source SHA-256</dt>
                   <dd>
@@ -420,8 +470,8 @@ export function ReportsView({
                   : "The bundled demo is deterministic and bypasses raw EVTX parsing."}
               </span>
             </div>
-            {parse && missingRecordsText(parse, timestampDisplay) ? (
-              <p className="warning-copy">{missingRecordsText(parse, timestampDisplay)}.</p>
+            {parse && missingRecordsText(parse, timestampDisplay, data.sources?.length) ? (
+              <p className="warning-copy">{missingRecordsText(parse, timestampDisplay, data.sources?.length)}.</p>
             ) : null}
             {parse?.truncation_reason ? (
               <p className="warning-copy">

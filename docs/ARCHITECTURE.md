@@ -26,11 +26,14 @@ React workspace shell (Analysis/Timeline/Hunting/Reports/Settings) -> virtualize
 
 - `backend/app/main.py` owns HTTP, CORS, receive-level request limits (size, idle and total time), bounded parse admission, privacy headers and response contracts. It never parses an upload itself.
 - `backend/app/isolation.py` and `worker.py` run each analysis in a process of its own (see [Isolated analysis](#isolated-analysis)). `analysis.py` is what runs there: hashing, parsing, correlation and response encoding.
+- `backend/app/combine.py` reads several files as one analysis. They lie one after the other in the same temporary file, behind the largest one, so storage peaks at 1.5 times the upload. The smallest file is parsed first and what it leaves of the event, text and time budgets is divided over the rest. Block numbers carry the file number, so a crash still costs one block of one file.
+- `backend/app/scripts.py` decides which logged PowerShell script blocks are suspicious.
 - `backend/app/layout.py` reads only the block and record headers of the file and establishes which record numbers it should hold, so records the parser drops can be counted.
 - `backend/app/parser.py` owns the untrusted EVTX boundary and never emits raw XML to presentation code.
 - `backend/app/normalize.py` maps parser-native JSON into `NormalizedEvent` values, with bounded fields, UTC timestamps and explicit `event`/`record`/`missing`/`invalid` timestamp metadata. It is the reference implementation; the optional native normalizer in `backend/native` must match it exactly (see [Native normalizer](#native-normalizer)).
 - `backend/app/correlate.py` consumes normalized events only. It never parses raw EVTX, requires provider/channel context for provider-scoped IDs, avoids unknown grouping keys and attaches stable rule/incident/evidence identifiers. Campaigns summarize adjacent incident windows for the same rule and grouping key.
 - `backend/app/models.py` defines the API contract.
+- `frontend/src/investigation.ts` writes and reads saved investigations (`.eventlens`: gzip-compressed JSON with a format version). Reading is bounded and validated like an API response.
 - `frontend/src/filter.ts`, `redact.ts` and `export.ts` are pure browser-side workflow functions.
 - `frontend/src/main.tsx` is only the React bootstrap. `frontend/src/app/App.tsx` owns explicit workspace state (active hash workspace, selection, filters, settings and loading/error state); reusable shell/state components live in `frontend/src/components/`, and Analysis, Timeline, Hunting, Reports and Settings live in `frontend/src/workspaces/` over the same in-memory `Analysis` object. The browser UI does not implement parser or correlation rules.
 
@@ -64,7 +67,7 @@ The pipeline is deliberately stateless: one upload produces one analysis, held o
 
 | Stage | Bound |
 | --- | --- |
-| Request body | 50 MiB + multipart overhead, enforced per ASGI message |
+| Request body | up to 8 files, together 50 MiB + multipart overhead, enforced per ASGI message |
 | Upload time | 15 s without data or 300 s in total ends the request with a 408 |
 | Admission | `EVENTLENS_PARSE_CONCURRENCY` (1–2) slots plus `EVENTLENS_PARSE_QUEUE` (0–4) waiting uploads; excess, or 20 s of waiting, gets a 503 |
 | Upload | spooled to tmpfs, hashed in 1 MiB chunks, parsed as a stream (no in-memory file copy) |

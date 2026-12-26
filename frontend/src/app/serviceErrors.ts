@@ -16,9 +16,11 @@ const MESSAGES: Record<string, string> = {
 export function analysisErrorMessage(status: number, body: unknown): string {
   const detail = typeof body === "object" && body !== null && "detail" in body ? body.detail : null;
   const code = typeof detail === "object" && detail !== null && "code" in detail ? detail.code : null;
-  if (typeof code === "string" && Object.hasOwn(MESSAGES, code)) return MESSAGES[code];
+  const file = typeof detail === "object" && detail !== null && "file" in detail ? detail.file : null;
+  if (typeof code === "string" && Object.hasOwn(MESSAGES, code))
+    return typeof file === "string" ? `${file}: ${MESSAGES[code]}` : MESSAGES[code];
   if (status === 400) return "Upload a Windows .evtx file.";
-  if (status === 413) return "EVTX file exceeds the 50 MiB limit.";
+  if (status === 413) return "The upload exceeds the 50 MiB limit.";
   if (status >= 500) return SERVICE_UNAVAILABLE;
   return `Analysis failed (HTTP ${status}).`;
 }

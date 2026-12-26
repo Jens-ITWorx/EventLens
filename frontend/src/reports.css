@@ -52,6 +52,18 @@
 .source-hash code {
   font-size: 12.5px;
 }
+.source-files {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding-left: 18px;
+}
+.source-files :is(b, code) {
+  overflow-wrap: anywhere;
+}
+.source-files b {
+  font-weight: 560;
+}
 .source-hash small {
   display: block;
   color: var(--ink-3);
@@ -268,6 +280,9 @@ details .report-choice {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
+.preference-option-grid.three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
 .preference-option {
   display: flex;
   gap: 11px;
@@ -409,6 +424,7 @@ details .report-choice {
     flex: 1;
   }
   .preference-option-grid,
+  .preference-option-grid.three,
   .preference-row:not(.preference-switch-row) {
     grid-template-columns: minmax(0, 1fr);
   }

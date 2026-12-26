@@ -1,6 +1,14 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Analysis, Campaign, EventItem, Incident } from "../types";
-import { formatInstant, formatInstantRange, formatDate, formatDateTime, levelLabel, zoneLabel } from "../app/format";
+import {
+  formatInstant,
+  formatInstantRange,
+  formatDate,
+  formatDateTime,
+  levelLabel,
+  originOf,
+  zoneLabel,
+} from "../app/format";
 import "../evidence.css";
 import {
   CATEGORIES,
@@ -683,6 +691,7 @@ export function EvidenceInspector({
     target?.focus({ preventScroll: true });
     target?.scrollIntoView({ block: "center" });
   }
+  const origin = event && data ? originOf(data, event.id) : null;
   const selectedIndex = useMemo(
     () => (event ? visibleEvents.findIndex((item) => item.id === event.id) : -1),
     [visibleEvents, event],
@@ -911,6 +920,14 @@ export function EvidenceInspector({
                     <dt>Computer</dt>
                     <dd>{event.computer || "—"}</dd>
                   </div>
+                  {origin ? (
+                    <div>
+                      <dt>Source file</dt>
+                      <dd>
+                        {origin.name} <small>(file {origin.number})</small>
+                      </dd>
+                    </div>
+                  ) : null}
                 </dl>
                 <details className="fact-drawer">
                   <summary>Record details</summary>

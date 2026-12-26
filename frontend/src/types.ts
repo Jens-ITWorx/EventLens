@@ -47,6 +47,13 @@ export type SourceInfo = {
   size_bytes: number;
 };
 
+/** One of several files in an analysis; `2:` before a record id means the second one. */
+export type SourceFile = SourceInfo & {
+  name: string;
+  parsed_events: number;
+  status: "complete" | "partial" | "failed";
+};
+
 export type ParseStats = {
   parser: string;
   status: "complete" | "partial" | "failed";
@@ -81,4 +88,6 @@ export type Analysis = {
   campaigns?: Campaign[];
   parse?: ParseStats | null;
   source_info?: SourceInfo | null;
+  /** Only filled when the analysis was made from several files. */
+  sources?: SourceFile[];
 };

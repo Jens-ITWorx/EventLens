@@ -1,5 +1,7 @@
 import { useEffect, useRef } from "react";
 import { processingDetail } from "../app/processing";
+import { isInvestigationFile } from "../investigation";
+import { uploadLabel } from "../app/upload";
 
 export function InvestigationDialog({
   action,
@@ -7,7 +9,7 @@ export function InvestigationDialog({
   onCancel,
   onConfirm,
 }: {
-  action: File | "clear" | "demo";
+  action: File[] | "clear" | "demo";
   source: string;
   onCancel: () => void;
   onConfirm: () => void;
@@ -27,10 +29,11 @@ export function InvestigationDialog({
         {action === "clear"
           ? "The analysis, bookmarks and notes will be cleared from this session. Your original file and preferences will remain."
           : "Loading " +
-            (action === "demo" ? "the demo" : action.name) +
+            (action === "demo" ? "the demo" : uploadLabel(action)) +
             " will replace your current analysis, bookmarks and notes if it succeeds."}
       </p>
-      {typeof action !== "string" && <p>{processingDetail}</p>}
+      {typeof action !== "string" && !action.some(isInvestigationFile) && <p>{processingDetail}</p>}
+      <p>To keep your bookmarks and notes, first save the investigation in Reports.</p>
       <footer>
         <button type="button" className="secondary-button" onClick={onCancel}>
           Cancel

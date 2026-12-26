@@ -5,6 +5,14 @@ export function sourceLabel(source: string): string {
   return source.split(/[\\/]/).pop() || source;
 }
 
+/** The file a record came from, when the analysis was made from several files. */
+export function originOf(data: Analysis, eventId: string): { number: number; name: string } | null {
+  if (!data.sources?.length) return null;
+  const number = Number(eventId.slice(0, eventId.indexOf(":")));
+  const file = data.sources[number - 1];
+  return file ? { number, name: file.name } : null;
+}
+
 export function safeDate(timestamp: string | null): Date | null {
   if (!timestamp) return null;
   const date = new Date(timestamp);

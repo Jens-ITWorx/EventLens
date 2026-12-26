@@ -9,6 +9,7 @@ ReportKind = Literal["crash", "hang", "bugcheck", "live-kernel", "other"]
 
 AUTH_EVENT_IDS = {4624, 4625, 4634, 4647, 4648, 4672, 4740, 4768, 4769, 4771, 4776}
 ACCOUNT_CHANGE_EVENT_IDS = {4720, 4728, 4732, 4756}
+TASK_REGISTERED_AUDIT = 4698
 AUDIT_FAILURE_KEYWORD = 0x0010_0000_0000_0000
 AUDIT_SUCCESS_KEYWORD = 0x0020_0000_0000_0000
 LEVELS = {0: "information", 1: "critical", 2: "error", 3: "warning", 4: "information", 5: "verbose"}
@@ -260,6 +261,41 @@ def report_subject(provider: str, channel: str, event_id: int | None, fields: di
     return data_value(fields, "AppName", 0) or fields.get("process", "").strip()
 
 
+def is_task_registered(provider: str, channel: str, event_id: int | None) -> bool:
+    """Security 4698 (audited) or TaskScheduler 106: a scheduled task was registered."""
+    if event_id == TASK_REGISTERED_AUDIT:
+        return is_security_audit(provider, channel)
+    return (
+        event_id == 106
+        and _fold(provider) == "microsoft-windows-taskscheduler"
+        and _fold(channel) == "microsoft-windows-taskscheduler/operational"
+    )
+
+
+DEFENDER_DETECTIONS = frozenset({1116, 1117, 1118, 1119})
+DEFENDER_FAILED_ACTIONS = frozenset({1118, 1119})
+DEFENDER_DISABLED = {
+    5001: "Defender real-time protection was turned off",
+    5010: "Defender scanning for malware was turned off",
+    5012: "Defender scanning for viruses was turned off",
+}
+
+
+def is_defender(provider: str, channel: str) -> bool:
+    return (
+        _fold(provider) == "microsoft-windows-windows defender"
+        and _fold(channel) == "microsoft-windows-windows defender/operational"
+    )
+
+
+def is_script_block(provider: str, channel: str, event_id: int | None) -> bool:
+    return (
+        event_id == 4104
+        and _fold(provider) == "microsoft-windows-powershell"
+        and _fold(channel) == "microsoft-windows-powershell/operational"
+    )
+
+
 def is_event_log(provider: str, channel: str) -> bool:
     return _fold(provider) in EVENTLOG_PROVIDERS and _fold(channel) == "system"
 
@@ -307,6 +343,8 @@ def classify(
         is_security_audit(provider, channel) and event_id in ACCOUNT_CHANGE_EVENT_IDS
     ):
         return "security"
+    if is_task_registered(provider, channel, event_id) or is_defender(provider, channel):
+        return "security"
     if kind := report_kind(provider, channel, event_id, fields or {}):
         return REPORT_CATEGORIES[kind]
     if (
@@ -340,6 +378,19 @@ def summarize(
 ) -> str:
     if kind := report_kind(provider, channel, event_id, fields):
         return _summarize_report(event_id, kind, report_subject(provider, channel, event_id, fields), fields)
+    if is_task_registered(provider, channel, event_id):
+        task = fields.get("EventData.TaskName")
+        return f"Scheduled task registered: {task}" if task else "Scheduled task registered"
+    if is_defender(provider, channel):
+        if event_id in DEFENDER_DISABLED:
+            return DEFENDER_DISABLED[event_id]
+        if event_id in DEFENDER_DETECTIONS:
+            threat = fields.get("EventData.Threat Name") or "a threat"
+            action = {1116: "detected", 1117: "acted on"}.get(event_id, "could not act on")
+            return f"Defender {action} {threat}"
+    if category == "authentication" and event_id == 4624:
+        account = fields.get("EventData.TargetUserName") or fields.get("TargetUserName")
+        return f"Successful sign-in for {account}" if account else "Successful sign-in recorded"
     if category == "service" and event_id == 7045:
         service = fields.get("EventData.ServiceName") or fields.get("service")
         return f"Service installed: {service}" if service else "Service installed"

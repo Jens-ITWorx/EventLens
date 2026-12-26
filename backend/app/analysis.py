@@ -1,6 +1,5 @@
 """One upload in, one serialized analysis out.  Runs inside the worker process."""
 
-import hashlib
 import zlib
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
@@ -8,21 +7,19 @@ from typing import Any, BinaryIO
 
 from pydantic import TypeAdapter
 
+from .combine import UploadedFile, UploadTooLarge, measure, parse_files
 from .correlate import correlate_with_campaigns
-from .layout import MAX_UPLOAD_BYTES
 from .models import (
     AnalysisResponse,
     NormalizedEvent,
     ParseIssue,
     ParseStats,
     ParseStatus,
-    SourceInfo,
 )
 from .parser import EvtxParseError, ParseResult, parse_evtx_source
 
 MAX_REPORTED_ISSUES = 200
 GZIP_LEVEL = 1
-UPLOAD_CHUNK_BYTES = 1024 * 1024
 SERIALIZE_BATCH_EVENTS = 2_000
 
 
@@ -102,41 +99,38 @@ def encode_response(response: AnalysisResponse, compress: bool) -> bytes:
     return b"".join(parts)
 
 
-def _measure_upload(stream: BinaryIO) -> SourceInfo:
-    """Hash and size-check the spooled upload in bounded chunks, then rewind it."""
-    digest = hashlib.sha256()
-    size = 0
-    stream.seek(0)
-    while chunk := stream.read(UPLOAD_CHUNK_BYTES):
-        size += len(chunk)
-        if size > MAX_UPLOAD_BYTES:
-            raise AnalysisError(413, "EVTX file exceeds the 50 MiB MVP limit")
-        digest.update(chunk)
-    stream.seek(0)
-    return SourceInfo(sha256=digest.hexdigest(), size_bytes=size)
-
-
 def analyze_upload(
     source: str,
     stream: BinaryIO,
     compress: bool = False,
     skip_chunks: Iterable[int] = (),
     on_chunk: Callable[[int], None] | None = None,
+    files: list[UploadedFile] | None = None,
 ) -> bytes:
     """Hash, parse, correlate, serialize and optionally gzip one upload.
+
+    ``files`` says where the parts are when the stream holds several files.
 
     The upload stays in Starlette's spooled temporary file; the parser streams
     from it, so no full in-memory copy of the EVTX file is made.
     """
-    source_info = _measure_upload(stream)
+    several = files is not None and len(files) > 1
+    source_info, sources = None, []
     try:
-        parsed = parse_evtx_source(stream, skip_chunks=skip_chunks, on_chunk=on_chunk)
+        if several:
+            parsed, sources = parse_files(stream, files, skip_chunks, on_chunk)
+        else:
+            source_info = measure(stream)
+            parsed = parse_evtx_source(stream, skip_chunks=skip_chunks, on_chunk=on_chunk)
+    except UploadTooLarge as exc:
+        raise AnalysisError(413, "The upload exceeds the 50 MiB limit") from exc
     except EvtxParseError as exc:
         raise AnalysisError(
             422,
             {
                 "code": "parser_rejected_input",
                 "message": str(exc),
+                **({"file": exc.file} if exc.file else {}),
                 "parse": _failed_parse_stats().model_dump(mode="json"),
             },
         ) from exc
@@ -147,7 +141,7 @@ def analyze_upload(
             422,
             {
                 "code": "no_readable_events",
-                "message": "No readable Windows events were found in this file.",
+                "message": "No readable Windows events were found in " + ("these files." if several else "this file."),
                 "parse": _stats(parsed, "failed").model_dump(mode="json"),
             },
         )
@@ -159,5 +153,6 @@ def analyze_upload(
         campaigns=campaigns,
         parse=_stats(parsed),
         source_info=source_info,
+        sources=sources,
     )
     return encode_response(response, compress)

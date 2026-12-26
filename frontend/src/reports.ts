@@ -15,7 +15,7 @@ import type { PreparedExport } from "./export";
 import { packedAnalysis, packedRedaction, transferableCopy } from "./transfer";
 import type { ExportRequest } from "./workers/export.worker";
 
-function saveFile(filename: string, blob: Blob) {
+export function saveFile(filename: string, blob: Blob) {
   const href = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = href;
@@ -78,9 +78,15 @@ async function renderReport(
   });
 }
 
-type Params = ReportSelection & { data: Analysis | null; onReports: boolean; redactExports: boolean };
+type Params = ReportSelection & {
+  initialNotes: string;
+  data: Analysis | null;
+  onReports: boolean;
+  redactExports: boolean;
+};
 export function useReports({
   data,
+  initialNotes,
   onReports,
   redactExports,
   activeIncident,
@@ -99,7 +105,7 @@ export function useReports({
   if (source !== data) {
     setSource(data);
     setScope("all");
-    setNotes("");
+    setNotes(initialNotes);
     setMasked(null);
     setFailed(false);
     setProgress(null);

@@ -4,6 +4,11 @@ All notable changes to EventLens. Versions follow the single-source `VERSION` fi
 
 ## Unreleased — time-spine interface
 
+- Open up to eight logs at once: they share one timeline, incidents span the files, duplicate records are shown once and every record names its file. The 50 MiB limit applies to all files together.
+- Save an investigation as an `.eventlens` file and continue later: analysis, bookmarks, notes and selection. The file is made and opened in the browser; the server keeps nothing.
+- New rules: a successful sign-in after repeated failures, new scheduled tasks, Defender detections and disabled protection, and suspicious PowerShell scripts.
+- A dark theme. It follows the device unless Light or Dark is chosen in Settings.
+- On a phone, summaries in Timeline and Hunting use a second line; references to other incidents and chart tooltips are no longer cut off.
 - A damaged file can no longer take the service down. Each upload is analyzed in a process of its own with a memory and time limit; if the parser crashes on a block, the rest of the file is still analyzed and the block is reported.
 - Records the parser cannot read are no longer dropped silently. The analysis states how many records are missing and from which period, in the notice, in Reports and in exports, and is then `partial`.
 - Logs that exceed a limit keep their newest events instead of their oldest, and events are always in chronological order. The budgets are larger (20 s, 64 Mi characters), so a full 50 MiB log fits.

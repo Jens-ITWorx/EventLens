@@ -792,17 +792,31 @@ body:has(.expanded-evidence[open]) {
     min-height: 38px;
   }
   :is(.event-row, .single-host .event-row) {
-    grid-template-columns: 10px 62px 42px minmax(0, 1fr);
-    gap: 10px;
+    grid-template-columns: 10px 62px 46px minmax(0, 1fr);
+    gap: 8px;
     padding: 0 14px;
   }
   .event-row :is(.event-host, .event-level, .event-level-none) {
     display: none;
   }
   .hunting-result {
-    grid-template-columns: 62px 42px minmax(0, 1fr) 11px;
-    gap: 10px;
+    grid-template-columns: 62px 46px minmax(0, 1fr) 11px;
+    gap: 8px;
     padding: 0 14px;
+  }
+  .hunting-result {
+    height: 58px;
+  }
+  .density-compact .hunting-result {
+    height: 48px;
+  }
+  /* A narrow row has room for a second line, not for the whole summary on one. */
+  :is(.event-copy, .result-main) > span {
+    display: -webkit-box;
+    line-height: 1.25;
+    white-space: normal;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
   }
   .result-meta {
     display: none;

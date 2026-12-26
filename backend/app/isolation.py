@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from .combine import CHUNK_BITS, Section, UploadedFile, split_block
 from .layout import scan_layout
 from .worker import JOB_VARIABLE
 
@@ -59,8 +60,8 @@ class _Attempt:
     timed_out: bool = False
 
 
-def _rejected(code: str, message: str) -> AnalysisOutcome:
-    return AnalysisOutcome(422, detail={"code": code, "message": message})
+def _rejected(code: str, message: str, **extra: str) -> AnalysisOutcome:
+    return AnalysisOutcome(422, detail={"code": code, "message": message, **extra})
 
 
 def _run_once(stream: BinaryIO, job: dict, deadline: float, cancelled: threading.Event | None) -> _Attempt:
@@ -110,6 +111,7 @@ def run_analysis(
     source: str,
     compress: bool,
     *,
+    files: list[UploadedFile] | None = None,
     timeout: float | None = None,
     cancelled: threading.Event | None = None,
 ) -> AnalysisOutcome:
@@ -118,9 +120,16 @@ def run_analysis(
     if hasattr(upload, "rollover"):
         upload.rollover()  # the worker needs a real file, also for a small upload
     upload.flush()
+    files = files or []
     skip: set[int] = set()
     for number in range(1, MAX_ATTEMPTS + 1):
-        job = {"source": source, "compress": compress, "skip": sorted(skip), "memory_mb": ANALYSIS_MEMORY_MB}
+        job = {
+            "source": source,
+            "files": files,
+            "compress": compress,
+            "skip": sorted(skip),
+            "memory_mb": ANALYSIS_MEMORY_MB,
+        }
         attempt = _run_once(upload, job, deadline, cancelled)
         if cancelled is not None and cancelled.is_set():
             raise AnalysisCancelled
@@ -140,7 +149,12 @@ def run_analysis(
             break  # not the fault of one block, so leaving one out does not help
         skip.add(attempt.last_chunk)
         if number == MAX_ATTEMPTS - 1:  # last try: leave out everything that is known to be damaged
-            layout = scan_layout(upload)
-            if layout is not None:
-                skip.update(chunk.index for chunk in layout.unverified)
-    return _rejected("analysis_crashed", "This file crashes the EVTX parser, also without its damaged parts.")
+            parts = [Section(upload, file.offset, file.size) for file in files] or [upload]
+            for index, part in enumerate(parts):
+                layout = scan_layout(part)
+                if layout is not None:
+                    skip.update(index << CHUNK_BITS | chunk.index for chunk in layout.unverified)
+    message = "This file crashes the EVTX parser, also without its damaged parts."
+    if len(files) > 1 and attempt.last_chunk >= 0:
+        return _rejected("analysis_crashed", message, file=files[split_block(attempt.last_chunk)[0]].name)
+    return _rejected("analysis_crashed", message)

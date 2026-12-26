@@ -10,7 +10,16 @@ import {
   useRef,
   useState,
 } from "react";
-import { useReports } from "../reports";
+import { saveFile, useReports } from "../reports";
+import {
+  INVESTIGATION_EXTENSION,
+  InvestigationError,
+  isInvestigationFile,
+  readInvestigation,
+  saveInvestigation,
+  type InvestigationState,
+} from "../investigation";
+import { exportStem } from "./format";
 import { API, processingLabel } from "./processing";
 import { InvestigationDialog } from "../components/InvestigationDialog";
 import { analysisIndex } from "./indexes";
@@ -33,9 +42,11 @@ import {
   workspaceFromHash,
 } from "./model";
 import { SERVICE_UNAVAILABLE, SIGN_IN_EXPIRED, analysisErrorMessage, signInExpired } from "./serviceErrors";
+import { uploadProblem } from "./upload";
 import { isAnalysis } from "./validation";
 import { readJsonResponse, retainAnalysisBytes } from "../transfer";
 import { withViewTransition } from "./motion";
+import { followTheme } from "./theme";
 import { AppTopbar, GlobalActions, InvestigationContext, ShortcutsOverlay, Statusbar } from "../components/shell";
 import { AttemptContext, ErrorBanner, ParserIssueNotice, PartialAnalysisWarning } from "../components/states";
 import { AnalysisView } from "../workspaces/AnalysisView";
@@ -69,8 +80,10 @@ export function App() {
   const [settingsPersistenceFailed, setSettingsPersistenceFailed] = useState(false);
   const [settingsStorageConfirmed, setSettingsStorageConfirmed] = useState(false);
   const [bookmarks, setBookmarks] = useState<Set<string>>(() => new Set());
-  const [pending, setPending] = useState<File | "demo" | "clear" | null>(null);
+  const [pending, setPending] = useState<File[] | "demo" | "clear" | null>(null);
   const [reviewing, setReviewing] = useState(false);
+  const [restoredNotes, setRestoredNotes] = useState("");
+  const [saveNotice, setSaveNotice] = useState("");
   const [campaignId, setCampaignId] = useState("");
   const [detachedEvent, setDetachedEvent] = useState<string | null>(null);
   const [focusedId, setFocusedId] = useState("");
@@ -80,6 +93,7 @@ export function App() {
     setCampaignId("");
     setFocusedId(value ? activeIncidentId : "");
   }
+  useLayoutEffect(() => followTheme(settings.theme), [settings.theme]);
   useEffect(() => {
     if (!settings.followSystem) return;
     const media = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -261,6 +275,7 @@ export function App() {
 
   const reports = useReports({
     data,
+    initialNotes: restoredNotes,
     onReports: activeWorkspace === "reports",
     redactExports,
     activeIncident,
@@ -333,16 +348,22 @@ export function App() {
     });
   }
 
-  function resetView(next: Analysis | null) {
+  function resetView(next: Analysis | null, saved?: InvestigationState) {
     setData(next);
+    setRestoredNotes(saved?.notes ?? "");
+    setSaveNotice("");
     setDetachedEvent(null);
-    setBookmarks(new Set());
+    setBookmarks(new Set(saved?.bookmarks));
     setError("");
     setRedactExports(settings.defaultRedaction);
     const attentionOnly = settings.defaultNoise === "attention";
     const first = next && (attentionOnly ? next.events.find(needsAttention) : next.events[0]);
-    setSelectedEventId(first?.id ?? null);
-    setActiveIncidentId(first && next ? (analysisIndex(next).incidentByEvent.get(first.id)?.id ?? "") : "");
+    const selectedId = saved?.selectedEventId ?? first?.id ?? null;
+    setSelectedEventId(selectedId);
+    setActiveIncidentId(
+      saved?.activeIncidentId ||
+        (selectedId && next ? (analysisIndex(next).incidentByEvent.get(selectedId)?.id ?? "") : ""),
+    );
     setFocusIncident(false);
     setFilters(EMPTY_FILTERS(attentionOnly));
     resetHunting();
@@ -358,7 +379,7 @@ export function App() {
       setLoading(false);
       resetView(null);
     } else if (pending === "demo") void loadDemo(true);
-    else if (pending) void analyzeFile(pending, true);
+    else if (pending) void analyzeFiles(pending, true);
   }
 
   const protectSession = !!data && (!!data.parse || !!data.source_info || !!reports.notes || bookmarks.size > 0);
@@ -400,30 +421,27 @@ export function App() {
     }
   }
 
-  async function analyzeFile(file: File, confirmed = false) {
+  async function analyzeFiles(files: File[], confirmed = false) {
     requestRef.current?.abort();
     requestRef.current = null;
-    if (!file.name.toLowerCase().endsWith(".evtx")) {
+    const problem = uploadProblem(files);
+    if (problem) {
       setLoading(false);
-      setError("Choose a Windows .evtx file.");
-      return;
-    }
-    if (file.size > 50 * 1024 * 1024) {
-      setLoading(false);
-      setError("EVTX file exceeds the 50 MiB limit.");
+      setError(problem);
       return;
     }
     if (!confirmed && protectSession) {
       setLoading(false);
-      return setPending(file);
+      return setPending(files);
     }
     setReviewing(false);
     const controller = new AbortController();
     requestRef.current = controller;
     setLoading(true);
     setError("");
+    if (isInvestigationFile(files[0])) return openInvestigation(files[0], controller);
     const form = new FormData();
-    form.append("file", file);
+    for (const file of files) form.append("file", file);
     try {
       const response = await fetch(`${API}/api/analyze`, {
         method: "POST",
@@ -459,17 +477,48 @@ export function App() {
     }
   }
 
+  /** Stays in this browser: a saved investigation is never uploaded. */
+  async function openInvestigation(file: File, controller: AbortController) {
+    try {
+      const { analysis, bytes, state } = await readInvestigation(file);
+      if (requestRef.current !== controller) return;
+      retainAnalysisBytes(analysis, bytes);
+      resetView(analysis, state);
+    } catch (reason) {
+      if (requestRef.current === controller)
+        setError(reason instanceof InvestigationError ? reason.message : "The investigation could not be opened.");
+    } finally {
+      if (requestRef.current === controller) {
+        requestRef.current = null;
+        setLoading(false);
+      }
+    }
+  }
+
+  async function saveCurrent() {
+    if (!data) return;
+    setSaveNotice("Preparing the file…");
+    try {
+      const state = { bookmarks: [...bookmarks], notes: reports.notes, selectedEventId, activeIncidentId };
+      const filename = exportStem(data.source) + INVESTIGATION_EXTENSION;
+      saveFile(filename, await saveInvestigation(data, state, APP_VERSION));
+      setSaveNotice("Download requested · " + filename);
+    } catch {
+      setSaveNotice("Unable to save the investigation. Try again.");
+    }
+  }
+
   async function upload(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
+    const files = Array.from(event.target.files ?? []);
     event.target.value = "";
-    if (file) await analyzeFile(file);
+    if (files.length) await analyzeFiles(files);
   }
 
   async function drop(event: DragEvent<HTMLElement>) {
     event.preventDefault();
     setDragging(false);
-    const file = event.dataTransfer.files?.[0];
-    if (file) await analyzeFile(file);
+    const files = Array.from(event.dataTransfer.files ?? []);
+    if (files.length) await analyzeFiles(files);
   }
 
   function selectIncident(id: string, openTimeline = false) {
@@ -764,11 +813,16 @@ export function App() {
           aria-label="Choose EVTX file"
           ref={fileInput}
           type="file"
-          accept=".evtx"
+          accept=".evtx,.eventlens"
+          multiple
           onChange={upload}
         />
         {data?.parse?.status === "partial" ? (
-          <PartialAnalysisWarning parse={data.parse} timestampDisplay={settings.timestampDisplay} />
+          <PartialAnalysisWarning
+            parse={data.parse}
+            timestampDisplay={settings.timestampDisplay}
+            files={data.sources?.length}
+          />
         ) : null}
         {data?.parse && data.parse.status !== "partial" && data.parse.issues.length ? (
           <ParserIssueNotice parse={data.parse} />
@@ -858,6 +912,8 @@ export function App() {
                 redactExports={redactExports}
                 {...reports}
                 onRedactionChange={setRedactExports}
+                onSave={() => void saveCurrent()}
+                saveNotice={saveNotice}
                 timestampDisplay={settings.timestampDisplay}
                 onOpenFile={() => fileInput.current?.click()}
                 onDemo={() => void loadDemo()}
@@ -896,6 +952,10 @@ export function App() {
             navigate("hunting");
           }}
           onClear={data ? () => setPending("clear") : undefined}
+          onSave={() => {
+            navigate("reports");
+            void saveCurrent();
+          }}
           bookmarks={Array.from(bookmarks).flatMap((id) => index?.eventById.get(id) ?? [])}
         />
       )}

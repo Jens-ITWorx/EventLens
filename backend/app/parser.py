@@ -50,7 +50,8 @@ def native_normalizer_active() -> bool:
 
 
 class EvtxParseError(ValueError):
-    pass
+    file: str | None = None
+    """Name of the unreadable file, when there are several."""
 
 
 class UnexpectedParserError(RuntimeError):
@@ -72,6 +73,7 @@ class ParseResult:
     missing_records: int | None = None
     missing_start: datetime | None = None
     missing_end: datetime | None = None
+    normalized_chars: int = 0
 
 
 def _safe_record_id(value: object) -> int | None:
@@ -168,6 +170,7 @@ def parse_evtx_source(
     max_seconds: float = MAX_PARSE_SECONDS,
     skip_chunks: Iterable[int] = (),
     on_chunk: Callable[[int], None] | None = None,
+    max_chars: int | None = None,
 ) -> ParseResult:
     """Parse records straight from a seekable binary stream.
 
@@ -180,6 +183,7 @@ def parse_evtx_source(
     """
     max_events = min(max(1, int(max_events)), MAX_EVENTS)
     max_seconds = min(max(0.1, float(max_seconds)), MAX_PARSE_SECONDS)
+    max_chars = MAX_NORMALIZED_CHARS if max_chars is None else min(max_chars, MAX_NORMALIZED_CHARS)
     started = time.monotonic()
     events: list[NormalizedEvent] = []
     issues: list[ParseIssue] = []
@@ -281,7 +285,7 @@ def parse_evtx_source(
                 normalized_size = len(normalized.provider) + len(normalized.channel) + len(normalized.computer)
                 normalized_size += len(normalized.summary)
                 normalized_size += sum(len(key) + len(value) for key, value in normalized.fields.items())
-                if normalized_chars + normalized_size > MAX_NORMALIZED_CHARS:
+                if normalized_chars + normalized_size > max_chars:
                     truncation_reason = "normalized_output_budget_reached"
                     add_issue(
                         "normalized_output_budget_reached",
@@ -367,4 +371,5 @@ def parse_evtx_source(
         missing_records=missing,
         missing_start=missing_start,
         missing_end=missing_end,
+        normalized_chars=normalized_chars,
     )

@@ -142,6 +142,10 @@ export function* markdownLines(prepared: PreparedExport, redact: boolean): Gener
           `- Source SHA-256: ${markdownCode(analysis.source_info.sha256)} (${formatBytes(analysis.source_info.size_bytes)})`,
         ]
       : []),
+    ...(analysis.sources ?? []).map(
+      (file, index) =>
+        `- File ${index + 1}: ${markdownText(file.name)}; ${plural(file.parsed_events, "event")}; ${file.status}; SHA-256 ${markdownCode(file.sha256)} (${formatBytes(file.size_bytes)})`,
+    ),
     `- Redaction: ${redact ? `enabled (${plural(prepared.redaction?.total ?? 0, "replacement")})` : "disabled"}`,
     analysis.parse
       ? `- Parser status: ${analysis.parse.status}; records seen ${analysis.parse.records_seen}; parsed ${analysis.parse.parsed_events}; skipped ${analysis.parse.skipped_records}; issues ${analysis.parse.issue_count}; truncated ${analysis.parse.truncated ? "yes" : "no"}`
@@ -149,8 +153,8 @@ export function* markdownLines(prepared: PreparedExport, redact: boolean): Gener
     analysis.parse
       ? `- Analysis completeness: ${analysis.parse.status === "partial" ? "PARTIAL — incident reconstruction may be incomplete" : analysis.parse.status.toUpperCase()}`
       : "- Analysis completeness: DEMO fixture",
-    ...(analysis.parse && missingRecordsText(analysis.parse, "utc")
-      ? [`- Missing records: ${missingRecordsText(analysis.parse, "utc")}`]
+    ...(analysis.parse && missingRecordsText(analysis.parse, "utc", analysis.sources?.length)
+      ? [`- Missing records: ${missingRecordsText(analysis.parse, "utc", analysis.sources?.length)}`]
       : []),
     ...(analysis.parse?.truncation_reason
       ? [`- Truncation reason: ${markdownCode(analysis.parse.truncation_reason)}`]

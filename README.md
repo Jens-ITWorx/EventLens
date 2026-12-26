@@ -2,7 +2,7 @@
 
 **Reconstruct incidents from Windows event logs in a local browser workspace.**
 
-Open an exported Windows Event Log (`.evtx`), review related events on a timeline and inspect the evidence behind each incident window. EventLens processes the log in memory, explains why events were grouped and exports redacted reports from the browser. The browser sends the file to the configured EventLens API. With the default local installation, processing stays on your computer. When using a server, check the destination in Settings before uploading. EventLens requires no database, account or telemetry.
+Open one or more exported Windows Event Logs (`.evtx`), review related events on a timeline and inspect the evidence behind each incident window. EventLens processes the log in memory, explains why events were grouped and exports redacted reports from the browser. The browser sends the file to the configured EventLens API. With the default local installation, processing stays on your computer. When using a server, check the destination in Settings before uploading. EventLens requires no database, account or telemetry.
 
 ![EventLens Analysis workspace with the bundled demo incident windows](docs/assets/eventlens-demo-overview.png)
 
@@ -17,7 +17,8 @@ Open an exported Windows Event Log (`.evtx`), review related events on a timelin
 
 ## Features
 
-- **Bounded EVTX ingestion** — a 50 MiB upload cap, a 100,000-event cap, a parse-time budget and explicit `complete` / `partial` / `failed` outcomes. Each file is parsed in a process of its own, so a damaged one cannot take the service down.
+- **Several logs, one timeline** — open up to eight files together; duplicate records are shown once and every record names its file.
+- **Bounded EVTX ingestion** — a 50 MiB upload cap for all files together, a 100,000-event cap, a parse-time budget and explicit `complete` / `partial` / `failed` outcomes. Each file is parsed in a process of its own, so a damaged one cannot take the service down.
 - **Honest completeness** — EventLens counts the records a file should hold and reports how many are missing and from which period.
 - **Deterministic correlation** — stable rule IDs group related events into incident windows and campaigns, each with a human-readable reason and the evidence event IDs behind it. See [docs/CORRELATION.md](docs/CORRELATION.md).
 - **Burst compression** — thousands of identical warnings collapse into one compressed incident.
@@ -86,8 +87,8 @@ A `Makefile` provides `make api`, `make web`, `make test`, `make e2e` and `make 
 3. **Choose an incident or campaign** to inspect linked evidence. Open a campaign for all its windows, or expand it to inspect a single window. Drag across the activity chart or use **Select range** to review a time interval in Timeline.
 4. **Narrow the search** by time, audit outcome, host, provider or event ID. Hunting accepts multiple IDs separated by commas or spaces. Its field search matches the field name and value within the same field.
 5. **Bookmark records** from the Inspector. Open **Quick actions** with Ctrl+K or ⌘K to compare two bookmarks or jump to audit failures.
-6. **Open Reports** to choose an export scope, compare masked records with originals and preview JSON or Markdown. The preview displays up to 64 KiB. Downloads include the complete selected output. Session notes stay in the browser and are excluded from downloads.
-7. **Clear investigation** in Settings to discard the current analysis, notes and bookmarks. Reloading the page also clears them.
+6. **Open Reports** to choose an export scope, compare masked records with originals and preview JSON or Markdown. The preview displays up to 64 KiB. Downloads include the complete selected output. Notes stay in the browser and are never part of a report. **Save investigation** keeps the analysis, bookmarks and notes in an unredacted `.eventlens` file that you can open again later.
+7. **Clear investigation** in Settings to discard the current analysis, notes and bookmarks. Reloading the page also clears them, so save the investigation first if you want to continue later.
 
 An empty filtered timeline does not prove that nothing happened: check the selected interval, filters and parse status.
 

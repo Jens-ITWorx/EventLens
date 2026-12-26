@@ -13,9 +13,9 @@ def in_process_analysis(request, monkeypatch):
     if request.module.__name__.rpartition(".")[2] in ISOLATED:
         return
 
-    def run(upload, source, compress, *, cancelled=None):
+    def run(upload, source, compress, *, files=None, cancelled=None):
         try:
-            return AnalysisOutcome(200, analysis.analyze_upload(source, upload, compress))
+            return AnalysisOutcome(200, analysis.analyze_upload(source, upload, compress, files=files))
         except analysis.AnalysisError as exc:
             return AnalysisOutcome(exc.status, detail=exc.detail)
 

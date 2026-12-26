@@ -118,12 +118,18 @@ export function InvestigationContext({
       <div
         className="investigation-source"
         title={`${data.source}\n${
-          data.source_info ? `SHA-256 ${data.source_info.sha256}` : data.parse ? "Windows event log" : "Bundled demo"
+          data.sources?.length
+            ? data.sources.map((file) => file.name).join("\n")
+            : data.source_info
+              ? `SHA-256 ${data.source_info.sha256}`
+              : data.parse
+                ? "Windows event log"
+                : "Bundled demo"
         }`}
       >
         <Icon name="file" />
         <span>
-          <b>{sourceLabel(data.source)}</b>
+          <b>{data.sources?.length ? `${data.sources.length} files` : sourceLabel(data.source)}</b>
         </span>
       </div>
       <div className="context-facts">

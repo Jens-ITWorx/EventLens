@@ -128,13 +128,22 @@ def test_common_shapes_take_the_native_path():
         ("Windows Error Reporting", 1001, "Application"),
         ("Application Hang", 1002, "Application"),
         ("Microsoft-Windows-WER-SystemErrorReporting", 1001, "System"),
+        ("Microsoft-Windows-Security-Auditing", 4698, "Security"),
+        ("Microsoft-Windows-TaskScheduler", 106, "Microsoft-Windows-TaskScheduler/Operational"),
     ],
 )
-def test_error_records_are_told_apart_in_python_only(provider, event_id, channel):
+def test_error_and_task_records_are_told_apart_in_python_only(provider, event_id, channel):
     payload = security(event_id, Provider={"#attributes": {"Name": provider}}, Channel=channel)
     assert native.normalize_json(json.dumps(payload), 1) is None
     payload = security(event_id + 5, Provider={"#attributes": {"Name": provider}}, Channel=channel)
     assert check(json.dumps(payload), 1)
+
+
+def test_every_defender_record_is_left_to_python():
+    provider = {"#attributes": {"Name": "Microsoft-Windows-Windows Defender"}}
+    channel = "Microsoft-Windows-Windows Defender/Operational"
+    for event_id in (1116, 5001, 1000):
+        assert native.normalize_json(json.dumps(security(event_id, Provider=provider, Channel=channel)), 1) is None
 
 
 @pytest.mark.parametrize(

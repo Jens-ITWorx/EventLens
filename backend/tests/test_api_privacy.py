@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 import httpx
 import pytest
 
-from app import analysis, main
+from app import analysis, combine, main
 from app.models import NormalizedEvent, ParseIssue
 from app.parser import ParseResult
 from app.version import VERSION
@@ -143,7 +143,7 @@ def test_api_sanitizes_filename_in_analysis_source(monkeypatch):
 
 
 def test_api_rejects_oversized_upload_before_parser(monkeypatch):
-    monkeypatch.setattr(analysis, "MAX_UPLOAD_BYTES", 8)
+    monkeypatch.setattr(combine, "MAX_UPLOAD_BYTES", 8)
     response = request(
         "POST", "/api/analyze", files={"file": ("sample.evtx", b"123456789", "application/octet-stream")}
     )

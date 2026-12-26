@@ -1,4 +1,4 @@
-import type { Analysis, Campaign, EventItem, Incident, ParseIssue, ParseStats, SourceInfo } from "../types";
+import type { Analysis, Campaign, EventItem, Incident, ParseIssue, ParseStats, SourceFile, SourceInfo } from "../types";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -103,6 +103,16 @@ function isSourceInfo(value: unknown): value is SourceInfo {
   );
 }
 
+function isSourceFile(value: unknown): value is SourceFile {
+  return (
+    isRecord(value) &&
+    typeof value.name === "string" &&
+    isNonnegativeInteger(value.parsed_events) &&
+    ["complete", "partial"].includes(String(value.status)) &&
+    isSourceInfo(value)
+  );
+}
+
 function isIssueCounts(value: unknown): value is Record<string, number> {
   return isRecord(value) && Object.values(value).every(isNonnegativeInteger);
 }
@@ -154,6 +164,11 @@ export function isAnalysis(value: unknown): value is Analysis {
     const incidentIds = new Set(value.incidents.map((incident: Incident) => incident.id));
     if (!value.campaigns.every((campaign: Campaign) => campaign.incident_ids.every((id) => incidentIds.has(id))))
       return false;
+  }
+  if (value.sources !== undefined) {
+    if (!Array.isArray(value.sources) || !value.sources.every(isSourceFile)) return false;
+    const files = value.sources as SourceFile[];
+    if (files.length && files.reduce((sum, file) => sum + file.parsed_events, 0) !== value.events.length) return false;
   }
   if (value.source_info !== undefined && value.source_info !== null && !isSourceInfo(value.source_info)) return false;
   return (

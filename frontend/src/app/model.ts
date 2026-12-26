@@ -19,7 +19,10 @@ export type Workspace = (typeof WORKSPACES)[number];
 export type TimestampDisplay = "utc" | "local";
 export type Density = "comfortable" | "compact";
 
+export type Theme = "system" | "light" | "dark";
+
 export type UiSettings = {
+  theme: Theme;
   timestampDisplay: TimestampDisplay;
   defaultNoise: "attention" | "all";
   defaultRedaction: boolean;
@@ -59,6 +62,7 @@ export type HuntingState = Omit<FilterState, "attentionOnly"> & {
 export type InspectorTab = "details" | "raw" | "related" | "insights";
 
 export const DEFAULT_SETTINGS: UiSettings = {
+  theme: "system",
   timestampDisplay: "utc",
   defaultNoise: "attention",
   defaultRedaction: true,
@@ -111,6 +115,7 @@ export function readSettings(): UiSettings {
     const parsed = JSON.parse(window.localStorage.getItem(SETTINGS_KEY) ?? "null") as Partial<UiSettings> | null;
     if (!parsed || typeof parsed !== "object") return { ...DEFAULT_SETTINGS, motion: !prefersReducedMotion() };
     return {
+      theme: parsed.theme === "light" || parsed.theme === "dark" ? parsed.theme : "system",
       timestampDisplay: parsed.timestampDisplay === "local" ? "local" : "utc",
       defaultNoise: parsed.defaultNoise === "all" ? "all" : "attention",
       defaultRedaction: typeof parsed.defaultRedaction === "boolean" ? parsed.defaultRedaction : true,

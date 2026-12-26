@@ -35,6 +35,8 @@
   --medium-text: #835200;
   --fault: #b3261a;
   --edge: 0 0 0 1px var(--line);
+  --tip: #11191c;
+  --range-blend: multiply;
   --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%233c484c' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.5 6.5 3.5 3.5 3.5-3.5'/%3E%3C/svg%3E");
 
   --radius: 6px;
@@ -53,6 +55,35 @@
   font-variant-numeric: tabular-nums;
   background: var(--page);
   color: var(--ink);
+}
+
+/* The same record on dark paper. Accent and severity get lighter, so text in them stays readable. */
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page: #0f1517;
+  --page-2: #1d2629;
+  --sheet: #161e21;
+  --sheet-2: #1c262a;
+  --ink: #e9eff0;
+  --ink-2: #c0cbce;
+  --ink-3: #96a4a8;
+  --line: rgb(214 232 236 / 0.12);
+  --line-2: rgb(214 232 236 / 0.24);
+  --line-3: rgb(214 232 236 / 0.46);
+
+  --accent: #6cc4d1;
+  --accent-2: #93d8e2;
+  --accent-wash: #19343a;
+  --data: #c6d1d4;
+  --data-2: #58686d;
+  --data-3: #2f3c40;
+  --high: #f27a66;
+  --medium: #dfa03a;
+  --medium-text: #ecb863;
+  --fault: #ff9082;
+  --tip: #2c393d;
+  --range-blend: screen;
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23c0cbce' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4.5 6.5 3.5 3.5 3.5-3.5'/%3E%3C/svg%3E");
 }
 
 *,
@@ -1098,7 +1129,7 @@ input:focus-visible + :is(.toggle-track, .preference-switch-track) {
   place-items: center;
   border: 8px solid;
   border-image: repeating-linear-gradient(90deg, var(--ink) 0 40px, var(--sheet) 40px 80px) 8;
-  background: rgb(242 244 244 / 0.95);
+  background: color-mix(in srgb, var(--page) 95%, transparent);
   pointer-events: none;
   animation: appear 160ms var(--ease);
 }
@@ -1240,6 +1271,17 @@ details[open]::details-content {
   --data: #101a1e;
   --data-2: #8b979a;
   font-size: 16px;
+}
+[data-theme="dark"] [data-presentation="on"] {
+  --page: #000000;
+  --ink: #ffffff;
+  --ink-2: #e3eaec;
+  --ink-3: #c5d0d3;
+  --line: rgb(255 255 255 / 0.28);
+  --line-2: rgb(255 255 255 / 0.5);
+  --line-3: rgb(255 255 255 / 0.72);
+  --data: #eef3f4;
+  --data-2: #7b8b90;
 }
 
 /* ── Narrower screens ── */

@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import threading
 import time
 from collections.abc import AsyncIterator
@@ -17,6 +18,7 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.formparsers import MultiPartException
 from starlette.requests import ClientDisconnect
 
+from .combine import MAX_FILES, UploadedFile, combined_name
 from .correlate import correlate_with_campaigns
 from .demo import load_demo
 from .isolation import AnalysisCancelled, AnalysisOutcome, bounded_env_int, run_analysis
@@ -252,7 +254,13 @@ ANALYZE_OPENAPI = {
                 "schema": {
                     "type": "object",
                     "required": ["file"],
-                    "properties": {"file": {"type": "string", "format": "binary"}},
+                    "properties": {
+                        "file": {
+                            "type": "array",
+                            "maxItems": MAX_FILES,
+                            "items": {"type": "string", "format": "binary"},
+                        }
+                    },
                 }
             }
         },
@@ -266,10 +274,14 @@ async def _client_leaves(request: Request) -> None:
         pass
 
 
-async def _analyze(request: Request, upload: BinaryIO, source: str, compress: bool) -> AnalysisOutcome:
+async def _analyze(
+    request: Request, upload: BinaryIO, source: str, compress: bool, files: list[UploadedFile]
+) -> AnalysisOutcome:
     """Wait for the analysis process, and stop it when the client leaves."""
     cancelled = threading.Event()
-    analysis = asyncio.ensure_future(asyncio.to_thread(run_analysis, upload, source, compress, cancelled=cancelled))
+    analysis = asyncio.ensure_future(
+        asyncio.to_thread(run_analysis, upload, source, compress, files=files, cancelled=cancelled)
+    )
     leaving = asyncio.ensure_future(_client_leaves(request))
     try:
         await asyncio.wait({analysis, leaving}, return_when=asyncio.FIRST_COMPLETED)
@@ -279,6 +291,22 @@ async def _analyze(request: Request, upload: BinaryIO, source: str, compress: bo
         leaving.cancel()
         await asyncio.wait({analysis, leaving})
     return analysis.result()
+
+
+def _join_uploads(uploads: list[BinaryIO], names: list[str]) -> tuple[BinaryIO, list[UploadedFile]]:
+    """Put all files behind the largest one, so temporary storage never holds more than 1.5 times the upload."""
+    sizes = [upload.seek(0, os.SEEK_END) or upload.tell() for upload in uploads]
+    largest = sizes.index(max(sizes))
+    target = uploads[largest]
+    offsets = {largest: 0}
+    for index, upload in enumerate(uploads):
+        if index == largest:
+            continue
+        offsets[index] = target.seek(0, os.SEEK_END) or target.tell()
+        upload.seek(0)
+        shutil.copyfileobj(upload, target, 1024 * 1024)
+        upload.close()
+    return target, [UploadedFile(name, offsets[index], sizes[index]) for index, name in enumerate(names)]
 
 
 def _storage_error(exc: OSError) -> HTTPException:
@@ -297,18 +325,19 @@ async def analyze(request: Request):
     compress = "gzip" in request.headers.get("accept-encoding", "").lower()
     async with _admission():
         try:
-            form = await request.form(max_files=1, max_fields=4)
+            form = await request.form(max_files=MAX_FILES, max_fields=4)
         except MultiPartException as exc:
-            raise HTTPException(400, "Upload one .evtx file as multipart form data") from exc
+            raise HTTPException(400, f"Upload up to {MAX_FILES} .evtx files as multipart form data") from exc
         except OSError as exc:
             raise _storage_error(exc) from exc
         try:
-            upload = form.get("file")
-            if not isinstance(upload, StarletteUploadFile):
-                raise HTTPException(422, "Upload one .evtx file in the 'file' form field")
-            source = _safe_source_name(upload.filename)
+            uploads = form.getlist("file")
+            if not uploads or not all(isinstance(upload, StarletteUploadFile) for upload in uploads):
+                raise HTTPException(422, "Upload .evtx files in the 'file' form field")
+            names = [_safe_source_name(upload.filename) for upload in uploads]
             async with _parse_slot():
-                outcome = await _analyze(request, upload.file, source, compress)
+                stream, files = await asyncio.to_thread(_join_uploads, [upload.file for upload in uploads], names)
+                outcome = await _analyze(request, stream, combined_name(names), compress, files)
         except AnalysisCancelled as exc:
             raise ClientDisconnect from exc
         except OSError as exc:

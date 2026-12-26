@@ -97,6 +97,27 @@ export function SettingsView({
               </div>
             </fieldset>
             <fieldset>
+              <legend>Appearance</legend>
+              <div className="preference-option-grid three">
+                {(
+                  [
+                    ["system", "Follow device", "Light or dark, like this device"],
+                    ["light", "Light", "Always light"],
+                    ["dark", "Dark", "Always dark"],
+                  ] as const
+                ).map(([theme, title, description]) => (
+                  <OptionCard
+                    key={theme}
+                    name="appearance"
+                    title={title}
+                    description={description}
+                    checked={settings.theme === theme}
+                    onChange={() => onChange({ theme })}
+                  />
+                ))}
+              </div>
+            </fieldset>
+            <fieldset>
               <legend>Interface density</legend>
               <div className="preference-option-grid">
                 <OptionCard

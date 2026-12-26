@@ -436,6 +436,7 @@ export type RedactionProgress = (done: number, total: number) => void;
 
 export function redactAnalysis(source: Analysis, onProgress?: RedactionProgress): RedactionResult {
   const names = new Pseudonyms();
+  const files = source.sources?.length || (source.source ? 1 : 0);
   const summary: RedactionSummary = {
     hosts: 0,
     identities: 0,
@@ -443,9 +444,9 @@ export function redactAnalysis(source: Analysis, onProgress?: RedactionProgress)
     ips: 0,
     paths: 0,
     domains: 0,
-    sources: source.source ? 1 : 0,
+    sources: files,
     secrets: 0,
-    total: source.source ? 1 : 0,
+    total: files,
     untouchedFieldKeys: [],
     untouchedFieldCount: 0,
     partlyMaskedFieldKeys: [],
@@ -480,10 +481,19 @@ export function redactAnalysis(source: Analysis, onProgress?: RedactionProgress)
   summary.untouchedFieldCount = remaining.untouched.size;
   summary.partlyMaskedFieldKeys = listed(remaining.partly);
   summary.partlyMaskedFieldCount = remaining.partly.size;
-  // The source file name is masked once, outside the numbered pseudonyms; it is still one distinct value.
-  summary.distinct = { ...names.distinct, sources: names.distinct.sources + (source.source ? 1 : 0) };
+  // File names are masked outside the numbered pseudonyms; each file is one distinct value.
+  summary.distinct = { ...names.distinct, sources: names.distinct.sources + files };
   return {
-    analysis: { ...source, source: "[REDACTED_SOURCE].evtx", events, incidents, ...(campaigns ? { campaigns } : {}) },
+    analysis: {
+      ...source,
+      source: "[REDACTED_SOURCE].evtx",
+      ...(source.sources
+        ? { sources: source.sources.map((file, index) => ({ ...file, name: `[REDACTED_SOURCE] ${index + 1}.evtx` })) }
+        : {}),
+      events,
+      incidents,
+      ...(campaigns ? { campaigns } : {}),
+    },
     summary,
   };
 }

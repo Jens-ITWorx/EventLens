@@ -12,6 +12,7 @@ import sys
 from contextlib import suppress
 
 from .analysis import AnalysisError, analyze_upload
+from .combine import UploadedFile
 from .parser import UnexpectedParserError
 
 JOB_VARIABLE = "EVENTLENS_JOB"
@@ -59,6 +60,7 @@ def main() -> int:
                 job["compress"],
                 skip_chunks=job["skip"],
                 on_chunk=lambda index: send(f"C {index}"),
+                files=[UploadedFile(*file) for file in job["files"]],
             )
         header = {"status": 200, "size": len(payload)}
     except AnalysisError as exc:

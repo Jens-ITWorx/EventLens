@@ -47,12 +47,17 @@ class NormalizedEvent(BaseModel):
         return self
 
 
-def chronological_key(event: NormalizedEvent) -> tuple[bool, datetime, int, str]:
+def chronological_key(event: NormalizedEvent) -> tuple[bool, datetime, int, int, str]:
     """Reliable timestamps first, in time order; equal times keep the record order."""
     reliable = event.timestamp is not None and event.timestamp_valid
     # Parser ids are record numbers, so 9 comes before 10; other ids follow in text order.
-    number = int(event.id) if event.id.isascii() and event.id.isdigit() else 2**64
-    return (not reliable, event.timestamp if reliable else datetime.max.replace(tzinfo=UTC), number, event.id)
+    # With several files the number of the file comes first: "2:9".
+    file, separator, record = event.id.partition(":")
+    if not (separator and file.isascii() and file.isdigit()):
+        file, record = "0", event.id
+    number = int(record) if record.isascii() and record.isdigit() else 2**64
+    moment = event.timestamp if reliable else datetime.max.replace(tzinfo=UTC)
+    return (not reliable, moment, int(file), number, event.id)
 
 
 class IncidentCluster(BaseModel):
@@ -121,6 +126,14 @@ class SourceInfo(BaseModel):
     size_bytes: int = Field(ge=0)
 
 
+class SourceFile(SourceInfo):
+    """One of several files in an analysis; its number is the prefix of its record ids."""
+
+    name: str
+    parsed_events: int = Field(ge=0)
+    status: ParseStatus
+
+
 class AnalysisResponse(BaseModel):
     source: str
     events: list[NormalizedEvent]
@@ -128,3 +141,4 @@ class AnalysisResponse(BaseModel):
     campaigns: list[Campaign] = Field(default_factory=list)
     parse: ParseStats | None = None
     source_info: SourceInfo | None = None
+    sources: list[SourceFile] = Field(default_factory=list)
