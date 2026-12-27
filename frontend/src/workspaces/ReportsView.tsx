@@ -5,7 +5,7 @@ import { redactionTiles } from "../redact";
 import { reportScopes, type ReportScope } from "../reportScope";
 import "../reports.css";
 import type { Analysis, EventItem } from "../types";
-import { MAX_NOTES } from "../investigation";
+import { NotesField } from "../components/NotesField";
 import { missingRecordsText } from "../app/completeness";
 import { formatBytes, formatDateTime, sourceLabel, statusLabel } from "../app/format";
 import type { TimestampDisplay } from "../app/model";
@@ -64,6 +64,9 @@ export function ReportsView({
       </>
     );
   const parse = data.parse;
+  const hashOrigin = data.restored
+    ? "SHA-256 as recorded in the saved investigation; not checked again"
+    : "SHA-256 of the uploaded bytes, computed in memory before parsing";
   const empty = scope !== "all" && report?.analysis.events.length === 0;
   const disabled = !!job || !report || empty;
   const previewUnavailable = redactExports && (redactionFailed || redactionPending);
@@ -343,18 +346,7 @@ export function ReportsView({
             )}
             <details className="untouched-fields">
               <summary>Investigation notes{notes ? " · In memory" : ""}</summary>
-              <label className="report-choice">
-                <span>
-                  Notes are never part of a report. They are cleared when this investigation closes, unless you save it.
-                </span>
-                <textarea
-                  aria-label="Investigation notes"
-                  maxLength={MAX_NOTES}
-                  rows={4}
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                />
-              </label>
+              <NotesField notes={notes} onChange={setNotes} />
             </details>
           </section>
           <section className="report-card panel" aria-labelledby="save-heading">
@@ -403,6 +395,18 @@ export function ReportsView({
                 <dt>Events</dt>
                 <dd>{data.events.length.toLocaleString("en-US")}</dd>
               </div>
+              {data.restored ? (
+                <div>
+                  <dt>Origin</dt>
+                  <dd>
+                    <span>Saved investigation</span>
+                    <small>
+                      Opened from an .eventlens file, which can be edited. The events and SHA-256 values below come from
+                      that file and were not checked against the original log.
+                    </small>
+                  </dd>
+                </div>
+              ) : null}
               <div>
                 <dt>Incidents</dt>
                 <dd>{data.incidents.length.toLocaleString("en-US")}</dd>
@@ -423,9 +427,7 @@ export function ReportsView({
                             {file.parsed_events.toLocaleString("en-US")} events · {formatBytes(file.size_bytes)}
                             {file.status === "partial" ? " · Partial" : ""}
                           </small>
-                          <code title="SHA-256 of the uploaded bytes, computed in memory before parsing">
-                            {file.sha256}
-                          </code>
+                          <code title={hashOrigin}>{file.sha256}</code>
                         </li>
                       ))}
                     </ol>
@@ -435,9 +437,7 @@ export function ReportsView({
                 <div className="source-hash">
                   <dt>Source SHA-256</dt>
                   <dd>
-                    <code title="SHA-256 of the uploaded bytes, computed in memory before parsing">
-                      {data.source_info.sha256}
-                    </code>
+                    <code title={hashOrigin}>{data.source_info.sha256}</code>
                     <small>{formatBytes(data.source_info.size_bytes)}</small>
                   </dd>
                 </div>

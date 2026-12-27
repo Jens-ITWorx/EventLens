@@ -2,8 +2,17 @@
 
 All notable changes to EventLens. Versions follow the single-source `VERSION` file.
 
-## Unreleased — time-spine interface
+## 1.3.0 — reliable core and time-spine interface
 
+- One error that Windows reports a hundred times is one incident, and a message that keeps coming back is one campaign over the whole log.
+- Severities say what needs attention first. A sign-in after repeated failures is critical; a crashed program, an unexplained error and a DCOM 10016 message no longer rank above it.
+- Sign-in attacks that were missed are found: failures on a domain controller (4771, 4768, 4776), a spray after an unrelated failure, an attacker who also signs in with an account of their own, and accounts written as `DOMAIN\name` or `name@domain`. A family at one PC, services and null sessions no longer raise an alarm.
+- New rules: services in the Security log (4697), a changed audit policy (4719), Defender exclusions and new administrators. PowerShell 7 is checked too, and line breaks or backticks no longer hide a technique.
+- Redaction masks more: distinguished names, SIDs without a separator, addresses at the end of a sentence, encoded commands, `net use` and more account notations.
+- Notes are protected: the browser asks before unsaved notes are lost, a log that finishes loading no longer replaces them silently, and the notes panel is available next to the evidence.
+- The EVTX parser is updated to 0.19, which reads records that earlier versions lost without an error. The newest records behind an older block header are read, and a limit now always costs the oldest records.
+- A very slow upload or download no longer keeps the service busy for others.
+- `docker-compose.yml` passes on the documented `EVENTLENS_*` settings. CI also audits the Rust dependencies, runs weekly and keeps the SBOM.
 - Open up to eight logs at once: they share one timeline, incidents span the files, duplicate records are shown once and every record names its file. The 50 MiB limit applies to all files together.
 - Save an investigation as an `.eventlens` file and continue later: analysis, bookmarks, notes and selection. The file is made and opened in the browser; the server keeps nothing.
 - New rules: a successful sign-in after repeated failures, new scheduled tasks, Defender detections and disabled protection, and suspicious PowerShell scripts.

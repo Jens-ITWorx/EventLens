@@ -159,11 +159,15 @@ export function isAnalysis(value: unknown): value is Analysis {
   if (eventIds.size !== value.events.length) return false;
   if (!value.incidents.every((incident: Incident) => incident.evidence_event_ids.every((id) => eventIds.has(id))))
     return false;
+  if (value.restored !== undefined && typeof value.restored !== "boolean") return false;
   if (value.campaigns !== undefined) {
     if (!Array.isArray(value.campaigns) || !value.campaigns.every(isCampaign)) return false;
     const incidentIds = new Set(value.incidents.map((incident: Incident) => incident.id));
     if (!value.campaigns.every((campaign: Campaign) => campaign.incident_ids.every((id) => incidentIds.has(id))))
       return false;
+    // An incident of an unknown campaign would be listed nowhere.
+    const campaignIds = new Set(value.campaigns.map((campaign: Campaign) => campaign.id));
+    if (!value.incidents.every(({ campaign_id: id }: Incident) => id == null || campaignIds.has(id))) return false;
   }
   if (value.sources !== undefined) {
     if (!Array.isArray(value.sources) || !value.sources.every(isSourceFile)) return false;

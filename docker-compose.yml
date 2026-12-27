@@ -7,6 +7,15 @@ services:
       dockerfile: Dockerfile
       args:
         EVENTLENS_REVISION: ${EVENTLENS_REVISION:-local}
+    # Optional settings, described in README.md; set them in your shell or in an .env file.
+    environment:
+      EVENTLENS_PARSE_CONCURRENCY: ${EVENTLENS_PARSE_CONCURRENCY:-1}
+      EVENTLENS_PARSE_QUEUE: ${EVENTLENS_PARSE_QUEUE:-1}
+      EVENTLENS_ANALYSIS_TIMEOUT: ${EVENTLENS_ANALYSIS_TIMEOUT:-35}
+      EVENTLENS_ANALYSIS_MEMORY_MB: ${EVENTLENS_ANALYSIS_MEMORY_MB:-768}
+      EVENTLENS_NATIVE_NORMALIZER: ${EVENTLENS_NATIVE_NORMALIZER:-1}
+      EVENTLENS_API_DOCS: ${EVENTLENS_API_DOCS:-0}
+      EVENTLENS_CORS_ORIGINS: ${EVENTLENS_CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://127.0.0.1:4173}
     user: "10001:10001"
     restart: unless-stopped
     ports:

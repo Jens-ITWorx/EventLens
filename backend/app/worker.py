@@ -59,6 +59,7 @@ def main() -> int:
                 stream,
                 job["compress"],
                 skip_chunks=job["skip"],
+                skip_damaged=job["skip_damaged"],
                 on_chunk=lambda index: send(f"C {index}"),
                 files=[UploadedFile(*file) for file in job["files"]],
             )

@@ -63,11 +63,11 @@ def test_unmatched_event_with_long_summary_gets_a_bounded_title():
     assert incident.title.endswith("…")
 
 
-def test_fallback_severity_preserves_critical_and_error_levels():
+def test_unexplained_records_rank_below_what_a_rule_recognises():
     critical = event("1", 0, provider="Disk", event_id=11, channel="System", level="critical")
     error = event("2", 0, provider="Ntfs", event_id=55, channel="System", level="error")
     severities = {incident.evidence_event_ids[0]: incident.severity for incident in correlate([critical, error])}
-    assert severities == {"1": "critical", "2": "error"}
+    assert severities == {"1": "error", "2": "warning"}
 
 
 def test_identical_unmatched_warnings_are_burst_compressed():
@@ -154,8 +154,8 @@ def test_service_installation_lockout_and_account_change_rules():
     events = [
         event("1", 0, provider="Service Control Manager", event_id=7045, channel="System", fields={"EventData.ServiceName": "Updater"}),
         event("2", 10, event_id=4740, fields={"EventData.TargetUserName": "alice"}),
-        event("3", 20, event_id=4720, fields={"EventData.TargetUserName": "backup"}),
-        event("4", 25, event_id=4732, fields={"EventData.TargetUserName": "Administrators"}),
+        event("3", 20, event_id=4720, fields={"EventData.TargetUserName": "backup", "EventData.TargetSid": "S-1-5-21-1-1001"}),
+        event("4", 25, event_id=4732, fields={"EventData.TargetUserName": "Users", "EventData.MemberSid": "S-1-5-21-1-1001"}),
     ]
     by_rule = {incident.rule_id: incident for incident in correlate(events)}
     assert by_rule["windows.service.installed"].evidence_event_ids == ["1"]

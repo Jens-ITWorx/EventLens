@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::vec::IntoIter;
 
 use evtx::err::EvtxError;
-use evtx::{EvtxParser, IntoIterChunks, ParserSettings, SerializedEvtxRecord};
+use evtx::{EvtxParser, EvtxRecord, IntoIterChunks, ParserSettings, SerializedEvtxRecord};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyTuple};
@@ -59,11 +59,20 @@ fn safe_record_id(value: u64) -> Option<u64> {
     (i128::from(value) <= MAX_RECORD_ID).then_some(value)
 }
 
-fn make_item(record: Result<SerializedEvtxRecord<String>, EvtxError>, max_json_bytes: usize) -> Item {
+/// A record that cannot be parsed or rendered is an error in its own place, as in the wheel.
+fn record_item(record: Result<EvtxRecord<'_>, EvtxError>, max_json_bytes: usize) -> Item {
     let record = match record {
         Ok(record) => record,
         Err(error) => return Item::Error(error),
     };
+    let record_id = record.event_record_id;
+    match record.into_json() {
+        Ok(rendered) => make_item(rendered, max_json_bytes),
+        Err(source) => Item::Error(EvtxError::FailedToParseRecord { record_id, source: Box::new(source) }),
+    }
+}
+
+fn make_item(record: SerializedEvtxRecord<String>, max_json_bytes: usize) -> Item {
     let id = record.event_record_id;
     let timestamp = timestamp_to_py_string(&record.timestamp);
     if record.data.len() > max_json_bytes {
@@ -186,8 +195,7 @@ impl NativeRecords {
                     Ok(mut chunk) => Ok(Some(
                         chunk
                             .iter()
-                            .filter_map(|record| record.ok())
-                            .map(|record| make_item(record.into_json(), max_json_bytes))
+                            .map(|record| record_item(record, max_json_bytes))
                             .collect(),
                     )),
                 },
@@ -219,6 +227,6 @@ fn eventlens_native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add("KIND_NORMALIZED", KIND_NORMALIZED)?;
     module.add("KIND_RAW", KIND_RAW)?;
     module.add("KIND_OVERSIZED", KIND_OVERSIZED)?;
-    module.add("EVTX_CRATE_VERSION", "0.12.2")?;
+    module.add("EVTX_CRATE_VERSION", "0.18.0")?;
     Ok(())
 }

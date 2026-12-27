@@ -107,7 +107,7 @@ fn normalize(payload: &Value, record_id: Option<u64>) -> R<Normalized> {
     }
     .to_string();
     let timestamp = event_timestamp(system)?;
-    let summary = truncate(&summarize(&provider, event_id, category, &fields), MAX_SUMMARY_CHARS);
+    let summary = truncate(&summarize(&provider, event_id, category, &fields)?, MAX_SUMMARY_CHARS);
     let outcome = outcome(system)?;
     Ok(Normalized {
         id: stable_id,
@@ -392,7 +392,7 @@ fn classify(provider: &str, event_id: Option<u64>, channel: &str) -> R<&'static 
         return Ok("security");
     }
     // Rare, and their summaries depend on more fields: Python only.
-    if (security_audit && event_id == Some(4698))
+    if (security_audit && id_in(&[4697, 4698, 4719]))
         || (provider_fold == "microsoft-windows-taskscheduler"
             && channel_fold == "microsoft-windows-taskscheduler/operational"
             && event_id == Some(106))
@@ -432,17 +432,39 @@ fn first_field<'a>(fields: &'a IndexMap<String, String>, keys: &[&str]) -> Optio
     keys.iter().filter_map(|key| fields.get(*key)).find(|value| !value.is_empty()).map(String::as_str)
 }
 
+/// `sign_in_result(...) == "failure"` for the kinds that only a domain controller logs.
+fn refused_by_domain(event_id: Option<u64>, fields: &IndexMap<String, String>) -> R<bool> {
+    let Some(status) = fields.get("EventData.Status").filter(|status| !status.is_empty()) else {
+        return Ok(false);
+    };
+    let hex = status.strip_prefix("0x").ok_or(Defer)?; // Python's int(text, 0) accepts more notations
+    if hex.is_empty() || hex.len() > 16 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Defer);
+    }
+    let status = u64::from_str_radix(hex, 16).map_err(|_| Defer)?;
+    Ok(match event_id {
+        Some(4776) => !matches!(status, 0 | 0xC000_0071 | 0xC000_0224),
+        _ => matches!(status, 0x6 | 0x12 | 0x18),
+    })
+}
+
 fn summarize(
     provider: &str,
     event_id: Option<u64>,
     category: &str,
     fields: &IndexMap<String, String>,
-) -> String {
+) -> R<String> {
+    let failed = category == "authentication"
+        && match event_id {
+            Some(4625) => true,
+            Some(4768 | 4771 | 4776) => refused_by_domain(event_id, fields)?,
+            _ => false,
+        };
     let with = |found: Option<&str>, present: &dyn Fn(&str) -> String, absent: &str| match found {
         Some(value) => present(value),
         None => absent.to_string(),
     };
-    match (category, event_id) {
+    Ok(match (category, event_id) {
         ("service", Some(7045)) => with(
             first_field(fields, &["EventData.ServiceName", "service"]),
             &|s| format!("Service installed: {s}"),
@@ -479,22 +501,22 @@ fn summarize(
             &|s| format!("Successful sign-in for {s}"),
             "Successful sign-in recorded",
         ),
-        ("authentication", Some(4625)) => with(
+        _ if failed => with(
             first_field(fields, &["EventData.TargetUserName", "TargetUserName"]),
             &|s| format!("Failed sign-in for {s}"),
             "Failed sign-in recorded",
         ),
         (_, Some(id)) => format!("{provider} event {id}"),
         (_, None) => format!("{provider} event"),
-    }
+    })
 }
 
 fn is_leap(year: i32) -> bool {
     (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
 }
 
-/// The canonical evtx rendering `YYYY-MM-DDTHH:MM:SS[.f{1,6}]Z`, validated the
-/// way `datetime.fromisoformat` validates it.  Anything else: `None`.
+/// The canonical evtx rendering `YYYY-MM-DDTHH:MM:SS[.f{1,9}]Z`, validated the
+/// way `datetime.fromisoformat` validates it: digits after the sixth are cut off.  Anything else: `None`.
 fn parse_canonical_utc(text: &str) -> Option<Timestamp> {
     let b = text.as_bytes();
     if b.len() < 20 || *b.last()? != b'Z' {
@@ -518,10 +540,10 @@ fn parse_canonical_utc(text: &str) -> Option<Timestamp> {
     let second = digits(17..19)?;
     let microsecond = match b.len() {
         20 => 0,
-        len if (22..=27).contains(&len) && b[19] == b'.' => {
-            let fraction = &b[20..len - 1];
-            let value = digits(20..len - 1)?;
-            value * 10u32.pow(6 - fraction.len() as u32)
+        len if (22..=30).contains(&len) && b[19] == b'.' => {
+            digits(20..len - 1)?;
+            let end = (len - 1).min(26);
+            digits(20..end)? * 10u32.pow((26 - end) as u32)
         }
         _ => return None,
     };

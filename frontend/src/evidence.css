@@ -532,6 +532,10 @@
   margin: 0;
   overflow-wrap: anywhere;
 }
+
+.report-facts dd small {
+  display: block;
+}
 .fact-drawer summary {
   color: var(--ink-2);
 }

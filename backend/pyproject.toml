@@ -1,6 +1,6 @@
 [project]
 name = "eventlens-api"
-version = "1.2.1"
+version = "1.3.0"
 description = "Local EVTX incident reconstruction API for EventLens"
 requires-python = ">=3.12"
 dependencies = [
@@ -8,7 +8,7 @@ dependencies = [
   "uvicorn[standard]>=0.34,<1",
   "python-multipart>=0.0.20,<1",
   "pydantic>=2.10,<3",
-  "evtx>=0.12.1,<0.13"
+  "evtx>=0.19,<0.20"
 ]
 
 [project.optional-dependencies]

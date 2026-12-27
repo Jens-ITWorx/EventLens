@@ -90,4 +90,6 @@ export type Analysis = {
   source_info?: SourceInfo | null;
   /** Only filled when the analysis was made from several files. */
   sources?: SourceFile[];
+  /** Set by this browser when the analysis comes from a saved, editable .eventlens file. */
+  restored?: boolean;
 };

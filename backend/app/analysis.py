@@ -106,6 +106,7 @@ def analyze_upload(
     skip_chunks: Iterable[int] = (),
     on_chunk: Callable[[int], None] | None = None,
     files: list[UploadedFile] | None = None,
+    skip_damaged: bool = False,
 ) -> bytes:
     """Hash, parse, correlate, serialize and optionally gzip one upload.
 
@@ -118,10 +119,12 @@ def analyze_upload(
     source_info, sources = None, []
     try:
         if several:
-            parsed, sources = parse_files(stream, files, skip_chunks, on_chunk)
+            parsed, sources = parse_files(stream, files, skip_chunks, on_chunk, skip_damaged)
         else:
             source_info = measure(stream)
-            parsed = parse_evtx_source(stream, skip_chunks=skip_chunks, on_chunk=on_chunk)
+            parsed = parse_evtx_source(
+                stream, skip_chunks=skip_chunks, on_chunk=on_chunk, skip_damaged=skip_damaged
+            )
     except UploadTooLarge as exc:
         raise AnalysisError(413, "The upload exceeds the 50 MiB limit") from exc
     except EvtxParseError as exc:

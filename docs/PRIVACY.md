@@ -10,7 +10,7 @@ Windows Event Logs frequently contain usernames, hostnames, IP addresses, e-mail
 4. The multipart parser may transiently spool request data as part of the web framework; the upload handle is closed after every request and the app does not retain that path.
 5. The browser keeps the normalized analysis in component memory for the current session; switching workspaces does not create another copy or upload it elsewhere. To hand the analysis to workers without blocking the page, the browser also keeps the API response bytes gzip-compressed in the same session memory; they are released with the analysis and never written to storage.
 6. Only display preferences (timestamp mode, theme, defaults, density and preferred workspace) may be stored in the single `eventlens.preferences.v1` localStorage record; event text, EVTX-derived values and analysis results are never stored there. The Settings workspace labels this boundary directly, exposes its technical key only on request and can reset the record to defaults.
-7. The browser generates exports. Bookmarks and investigation notes remain in session memory. Notes never enter an export. Selecting Bookmarks as the scope exports the bookmarked evidence. Clearing the investigation discards both notes and bookmarks.
+7. The browser generates exports. Bookmarks and investigation notes remain in session memory. Notes never enter an export, the browser asks before a page with unsaved notes is closed, and a log that finishes loading does not replace an investigation with new notes without asking. Selecting Bookmarks as the scope exports the bookmarked evidence. Clearing the investigation discards both notes and bookmarks.
    **Save investigation** is the exception to "nothing is kept": on request the browser makes an `.eventlens` file with the unredacted analysis, the bookmarks and the notes, and hands it to the user as a download. The server does not receive it, also not when it is opened again; the browser checks its contents and size first. Treat it like the original log.
 8. The favicon, touch icons and web manifest are static files bundled with EventLens. They make no third-party request, do not enable a service worker and do not persist investigation data.
 
@@ -20,8 +20,8 @@ Redaction is enabled by default and operates on a cloned analysis object. It mas
 
 - computer/host values;
 - username/account/e-mail identity fields, including domain-qualified accounts, SIDs and machine accounts;
-- secrets: passwords and tokens in command lines, credentials in URLs, `net user` passwords and bearer tokens. An unusual notation can escape this;
-- domain-name fields (`SubjectDomainName`, `TargetDomainName`), DNS query names and host names in free text: names with three or more labels, and two-label names with an internal or common public suffix (`app.exe` is left alone). A short host name gets the same token as its full name. Wi-Fi network names count as domains;
+- secrets: passwords and tokens in command lines, credentials in URLs, `net user` and `net use` passwords, encoded PowerShell commands and bearer tokens. An unusual notation can escape this;
+- domain-name fields (`SubjectDomainName`, `TargetDomainName`), distinguished names, DNS query names and host names in free text: names with three or more labels, and two-label names with an internal or common public suffix (`app.exe` is left alone). A short host name gets the same token as its full name. Wi-Fi network names count as domains;
 - e-mail addresses in free text;
 - IPv4, IPv6 and MAC addresses in free text or address fields;
 - Windows, UNC, device and file-URL paths (including spaces, parentheses and `/` separators), home folders and path-like fields such as command lines;

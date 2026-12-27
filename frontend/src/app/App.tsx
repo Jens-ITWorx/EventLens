@@ -22,6 +22,7 @@ import {
 import { exportStem } from "./format";
 import { API, processingLabel } from "./processing";
 import { InvestigationDialog } from "../components/InvestigationDialog";
+import { NotesField } from "../components/NotesField";
 import { analysisIndex } from "./indexes";
 import { createNarrowingFilter, filterEvents, needsAttention, uniqueProviders, type EventFilters } from "../filter";
 import type { Analysis, Campaign, EventItem, Incident } from "../types";
@@ -57,6 +58,10 @@ import { TimelineView } from "../workspaces/TimelineView";
 
 const APP_VERSION = import.meta.env.VITE_EVENTLENS_VERSION ?? "development";
 
+/** The reader's own work, to notice whether it changed since it was saved or since a load started. */
+const workKey = (notes: string, bookmarks: Iterable<string>) => JSON.stringify([notes, [...bookmarks].sort()]);
+const NO_WORK = workKey("", []);
+
 export function App() {
   const [settings, setSettings] = useState<UiSettings>(readSettings);
   const [activeWorkspace, setActiveWorkspace] = useState<Workspace>(
@@ -81,6 +86,10 @@ export function App() {
   const [settingsStorageConfirmed, setSettingsStorageConfirmed] = useState(false);
   const [bookmarks, setBookmarks] = useState<Set<string>>(() => new Set());
   const [pending, setPending] = useState<File[] | "demo" | "clear" | null>(null);
+  /** A finished analysis that waits for a decision, because notes or bookmarks were made while it loaded. */
+  const [arrived, setArrived] = useState<{ analysis: Analysis; state?: InvestigationState } | null>(null);
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [savedWork, setSavedWork] = useState(NO_WORK);
   const [reviewing, setReviewing] = useState(false);
   const [restoredNotes, setRestoredNotes] = useState("");
   const [saveNotice, setSaveNotice] = useState("");
@@ -286,6 +295,16 @@ export function App() {
     huntingResults,
     bookmarks,
   });
+  const work = workKey(reports.notes, bookmarks);
+  const latestWork = useRef(work);
+  latestWork.current = work;
+  const unsavedWork = !!data && work !== savedWork && work !== NO_WORK;
+  useEffect(() => {
+    if (!unsavedWork) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [unsavedWork]);
   const rowHeight = ROW_HEIGHTS[settings.density];
   // The filter bar of Timeline and Hunting already states "n of N"; the strip does not repeat it.
   const contextVisible = undefined;
@@ -351,12 +370,17 @@ export function App() {
   function resetView(next: Analysis | null, saved?: InvestigationState) {
     setData(next);
     setRestoredNotes(saved?.notes ?? "");
+    setSavedWork(workKey(saved?.notes ?? "", saved?.bookmarks ?? []));
+    setArrived(null);
+    if (!next) setNotesOpen(false);
     setSaveNotice("");
     setDetachedEvent(null);
     setBookmarks(new Set(saved?.bookmarks));
     setError("");
     setRedactExports(settings.defaultRedaction);
-    const attentionOnly = settings.defaultNoise === "attention";
+    // The noise filter would hide a saved selection that is not a problem, and Timeline would then pick another.
+    const savedEvent = saved?.selectedEventId && next?.events.find((event) => event.id === saved.selectedEventId);
+    const attentionOnly = settings.defaultNoise === "attention" && !(savedEvent && !needsAttention(savedEvent));
     const first = next && (attentionOnly ? next.events.find(needsAttention) : next.events[0]);
     const selectedId = saved?.selectedEventId ?? first?.id ?? null;
     setSelectedEventId(selectedId);
@@ -371,7 +395,14 @@ export function App() {
     if (window.location.hash === "#settings" || !next) navigate("analysis");
   }
 
+  /** Show a finished analysis, unless that would silently discard work done since the load started. */
+  function deliver(analysis: Analysis, workAtStart: string, state?: InvestigationState) {
+    if (latestWork.current !== workAtStart && latestWork.current !== NO_WORK) setArrived({ analysis, state });
+    else resetView(analysis, state);
+  }
+
   function confirmAction() {
+    if (arrived) return resetView(arrived.analysis, arrived.state);
     setPending(null);
     if (pending === "clear") {
       requestRef.current?.abort();
@@ -385,6 +416,8 @@ export function App() {
   const protectSession = !!data && (!!data.parse || !!data.source_info || !!reports.notes || bookmarks.size > 0);
   async function loadDemo(confirmed = false) {
     if (protectSession && !confirmed) return setPending("demo");
+    const workAtStart = latestWork.current;
+    setArrived(null);
     requestRef.current?.abort();
     setReviewing(false);
     const controller = new AbortController();
@@ -405,7 +438,7 @@ export function App() {
       if (!isAnalysis(body)) throw new Error("Demo returned an invalid response");
       if (requestRef.current !== controller || controller.signal.aborted) return;
       if (bytes) retainAnalysisBytes(body, bytes);
-      resetView(body);
+      deliver(body, workAtStart);
     } catch (reason) {
       if (requestRef.current === controller && !controller.signal.aborted)
         setError(
@@ -439,7 +472,9 @@ export function App() {
     requestRef.current = controller;
     setLoading(true);
     setError("");
-    if (isInvestigationFile(files[0])) return openInvestigation(files[0], controller);
+    const workAtStart = latestWork.current;
+    setArrived(null);
+    if (isInvestigationFile(files[0])) return openInvestigation(files[0], controller, workAtStart);
     const form = new FormData();
     for (const file of files) form.append("file", file);
     try {
@@ -461,7 +496,7 @@ export function App() {
       }
       if (!isAnalysis(body)) throw new Error("Analysis returned an invalid response.");
       if (bytes) retainAnalysisBytes(body, bytes);
-      resetView(body);
+      deliver(body, workAtStart);
     } catch (reason) {
       if (requestRef.current === controller && !controller.signal.aborted)
         setError(
@@ -478,12 +513,12 @@ export function App() {
   }
 
   /** Stays in this browser: a saved investigation is never uploaded. */
-  async function openInvestigation(file: File, controller: AbortController) {
+  async function openInvestigation(file: File, controller: AbortController, workAtStart: string) {
     try {
       const { analysis, bytes, state } = await readInvestigation(file);
       if (requestRef.current !== controller) return;
       retainAnalysisBytes(analysis, bytes);
-      resetView(analysis, state);
+      deliver(analysis, workAtStart, state);
     } catch (reason) {
       if (requestRef.current === controller)
         setError(reason instanceof InvestigationError ? reason.message : "The investigation could not be opened.");
@@ -502,6 +537,7 @@ export function App() {
       const state = { bookmarks: [...bookmarks], notes: reports.notes, selectedEventId, activeIncidentId };
       const filename = exportStem(data.source) + INVESTIGATION_EXTENSION;
       saveFile(filename, await saveInvestigation(data, state, APP_VERSION));
+      setSavedWork(work);
       setSaveNotice("Download requested · " + filename);
     } catch {
       setSaveNotice("Unable to save the investigation. Try again.");
@@ -797,6 +833,16 @@ export function App() {
               <span aria-hidden="true">Quick actions</span>
               <kbd aria-hidden="true">Ctrl K</kbd>
             </button>
+            {data && activeWorkspace !== "reports" ? (
+              <button
+                type="button"
+                className="strip-command notes-command"
+                aria-expanded={notesOpen}
+                onClick={() => setNotesOpen((open) => !open)}
+              >
+                Notes
+              </button>
+            ) : null}
             {data || activeWorkspace === "settings" || loading || dragging ? (
               <GlobalActions
                 loading={loading}
@@ -932,13 +978,24 @@ export function App() {
             ) : null}
           </div>
         </AttemptContext.Provider>
+        {data && notesOpen && activeWorkspace !== "reports" ? (
+          <aside id="notes-panel" className="notes-panel panel" aria-label="Notes">
+            <NotesField notes={reports.notes} onChange={reports.setNotes} />
+            <button type="button" className="text-button" onClick={() => setNotesOpen(false)}>
+              Close notes
+            </button>
+          </aside>
+        ) : null}
         <Statusbar notice={statusNotice} onShortcuts={() => setShortcutsOpen(true)} />
       </section>
-      {pending && data && (
+      {(pending || arrived) && data && (
         <InvestigationDialog
-          action={pending}
+          action={arrived ? "arrived" : (pending ?? "clear")}
           source={data.source}
-          onCancel={() => setPending(null)}
+          onCancel={() => {
+            setPending(null);
+            setArrived(null);
+          }}
           onConfirm={confirmAction}
         />
       )}

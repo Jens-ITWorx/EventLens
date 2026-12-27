@@ -1,4 +1,4 @@
-import { markdownLines, type PreparedExport } from "./export";
+import { isHighSeverity, markdownLines, type PreparedExport } from "./export";
 import type { Campaign, EventItem, Incident } from "./types";
 
 export const reportScopes = {
@@ -42,6 +42,9 @@ export function selectReport(prepared: PreparedExport, scope: ReportScope, selec
   }
   const events = analysis.events.filter((event) => ids.has(event.id));
   const complete = candidates.filter((incident) => incident.evidence_event_ids.every((id) => ids.has(id)));
+  const partial = candidates.filter(
+    (incident) => !complete.includes(incident) && incident.evidence_event_ids.some((id) => ids.has(id)),
+  );
   const included = new Set(complete.map((incident) => incident.id));
   const campaigns = (analysis.campaigns ?? []).filter((campaign) =>
     campaign.incident_ids.every((id) => included.has(id)),
@@ -53,7 +56,13 @@ export function selectReport(prepared: PreparedExport, scope: ReportScope, selec
   return {
     analysis: { ...analysis, events, incidents, campaigns },
     redaction: prepared.redaction,
-    selection: { scope: reportScopes[scope], selected_events: events.length, source_events: analysis.events.length },
+    selection: {
+      scope: reportScopes[scope],
+      selected_events: events.length,
+      source_events: analysis.events.length,
+      omitted_incidents: partial.length,
+      omitted_high_severity: partial.filter(isHighSeverity).length,
+    },
   };
 }
 

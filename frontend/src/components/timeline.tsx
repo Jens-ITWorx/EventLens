@@ -437,7 +437,7 @@ const EventRow = memo(function EventRow({
         className={`event-row ${selected ? "active" : ""}`}
         style={{ height: rowHeight }}
         aria-current={selected || undefined}
-        aria-label={`${event.provider}, event ${event.event_id ?? "unknown"}, ${event.summary}${event.outcome ? ", audit " + event.outcome : ""}${bookmarked ? ", bookmarked" : ""}`}
+        aria-label={`${formatDateTime(event.timestamp, timestampDisplay)}, ${ATTENTION_LEVELS.has(event.level.toLowerCase()) ? levelLabel(event.level) + ", " : ""}${event.provider}, event ${event.event_id ?? "unknown"}, ${event.summary}${event.outcome ? ", audit " + event.outcome : ""}${event.computer ? ", on " + event.computer : ""}${bookmarked ? ", bookmarked" : ""}`}
         onPointerEnter={() => onHover?.(event.timestamp_valid === false ? null : event.timestamp)}
         onPointerLeave={() => onHover?.(null)}
         onClick={() => onSelect(event)}

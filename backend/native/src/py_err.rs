@@ -1,62 +1,54 @@
-// Copied from pyevtx-rs 0.12.1 (src/py_err.rs, MIT/Apache-2.0, (c) Omer Ben-Amram) so
-// that native errors surface as the same Python exception types as the
-// `evtx` wheel's, which backend/app/parser.py classifies.
-use std::io;
+// After pyevtx-rs 0.19.0 (src/py_err.rs, MIT/Apache-2.0, (c) Omer Ben-Amram) so that
+// native errors surface as the same Python exception types as the `evtx` wheel's,
+// which backend/app/parser.py classifies.
+use std::{error::Error, io};
 
-use pyo3::{
-    exceptions::PyFileNotFoundError, exceptions::PyNotImplementedError, exceptions::PyOSError,
-    exceptions::PyRuntimeError, PyErr,
-};
+use pyo3::exceptions::{PyFileNotFoundError, PyNotImplementedError, PyOSError, PyRuntimeError};
+use pyo3::PyErr;
 
-use evtx::err;
 use evtx::err::{ChunkError, DeserializationError, EvtxError, InputError, SerializationError};
 
 pub(crate) struct PyEvtxError(pub(crate) EvtxError);
 
-pub(crate) fn py_err_from_io_err(e: &io::Error) -> PyErr {
+fn error_message(error: &(dyn Error + 'static)) -> String {
+    let mut message = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        message.push_str(": ");
+        message.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    message
+}
+
+fn io_error(e: &io::Error, message: String) -> PyErr {
     match e.kind() {
-        io::ErrorKind::NotFound => PyErr::new::<PyFileNotFoundError, _>(format!("{e}")),
-        _ => PyErr::new::<PyOSError, _>(format!("{e}")),
+        io::ErrorKind::NotFound => PyFileNotFoundError::new_err(message),
+        _ => PyOSError::new_err(message),
     }
 }
 
 impl From<PyEvtxError> for PyErr {
     fn from(err: PyEvtxError) -> Self {
+        let message = error_message(&err.0);
         match err.0 {
-            err::EvtxError::FailedToParseChunk {
-                chunk_id: _,
-                source,
-            } => match *source {
-                ChunkError::FailedToSeekToChunk(io) => py_err_from_io_err(&io),
-                other => PyErr::new::<PyRuntimeError, _>(format!("{other}")),
+            EvtxError::FailedToParseChunk { source, .. } => match *source {
+                ChunkError::FailedToSeekToChunk(io) | ChunkError::FailedToReadChunk(io) => io_error(&io, message),
+                _ => PyRuntimeError::new_err(message),
             },
-            EvtxError::InputError(e) => match e {
-                InputError::FailedToOpenFile {
-                    source: inner,
-                    path: _,
-                } => py_err_from_io_err(&inner),
-            },
-            EvtxError::SerializationError(e) => match e {
-                SerializationError::Unimplemented { .. } => {
-                    PyErr::new::<PyNotImplementedError, _>(format!("{e}"))
-                }
-                _ => PyErr::new::<PyRuntimeError, _>(format!("{e}")),
-            },
-            EvtxError::DeserializationError(e) => match e {
-                DeserializationError::Io(ref io) => py_err_from_io_err(io),
-                DeserializationError::FailedToDeserializeTemplate { ref source, .. } => {
-                    match **source {
-                        DeserializationError::Io(ref io) => py_err_from_io_err(io),
-                        _ => PyErr::new::<PyRuntimeError, _>(format!("{e}")),
-                    }
-                }
-                _ => PyErr::new::<PyRuntimeError, _>(format!("{e}")),
-            },
-            EvtxError::Unimplemented { .. } => {
-                PyErr::new::<PyNotImplementedError, _>(format!("{}", err.0))
+            EvtxError::InputError(InputError::FailedToOpenFile { source, .. }) => io_error(&source, message),
+            EvtxError::SerializationError(SerializationError::Unimplemented { .. })
+            | EvtxError::Unimplemented { .. } => PyNotImplementedError::new_err(message),
+            EvtxError::DeserializationError(DeserializationError::Io(io)) | EvtxError::IoError(io) => {
+                io_error(&io, message)
             }
-            EvtxError::IoError(io) => py_err_from_io_err(&io),
-            _ => PyErr::new::<PyRuntimeError, _>(format!("{}", err.0)),
+            EvtxError::DeserializationError(DeserializationError::FailedToDeserializeTemplate { source, .. }) => {
+                match *source {
+                    DeserializationError::Io(io) => io_error(&io, message),
+                    _ => PyRuntimeError::new_err(message),
+                }
+            }
+            _ => PyRuntimeError::new_err(message),
         }
     }
 }

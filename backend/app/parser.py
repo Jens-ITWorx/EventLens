@@ -4,7 +4,7 @@ import json
 import logging
 import os
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from typing import BinaryIO
@@ -29,6 +29,7 @@ MAX_NORMALIZED_CHARS = 64 * 1024 * 1024
 MAX_SHARED_TEXTS = 50_000
 MAX_SHARED_TEXT_CHARS = 128
 MAX_ITERATION_FAILURES = 10_000
+DUPLICATE_MARK = "-duplicate-"
 PARSER_ERRORS = (OSError, ValueError, TypeError, UnicodeError, RuntimeError, EOFError, RecursionError)
 
 
@@ -171,15 +172,17 @@ def parse_evtx_source(
     skip_chunks: Iterable[int] = (),
     on_chunk: Callable[[int], None] | None = None,
     max_chars: int | None = None,
+    skip_damaged: bool = False,
 ) -> ParseResult:
     """Parse records straight from a seekable binary stream.
 
     The Rust parser reads the file chunk by chunk, so an upload spooled to disk
     is never held in memory as a whole.  The caller bounds the stream's size.
 
-    The newest chunks are read first, so a limit costs the oldest records.
+    The newest records are analyzed first, so a limit costs the oldest ones.
     Events are returned in time order.  ``skip_chunks`` leaves chunks out that
-    crashed an earlier attempt; ``on_chunk`` is told which chunk is read next.
+    crashed an earlier attempt, ``skip_damaged`` every chunk that fails its
+    checksum; ``on_chunk`` is told which chunk is read next.
     """
     max_events = min(max(1, int(max_events)), MAX_EVENTS)
     max_seconds = min(max(0.1, float(max_seconds)), MAX_PARSE_SECONDS)
@@ -192,6 +195,7 @@ def parse_evtx_source(
     skipped_records = 0
     normalized_chars = 0
     iteration_failures = 0
+    first_failure: BaseException | None = None
     shared_texts = _SharedTexts()
     seen_ids: set[str] = set()
     analyzed_record_ids: set[int] = set()
@@ -209,39 +213,58 @@ def parse_evtx_source(
 
     use_native = native_normalizer_active()
     skipped = sorted(set(skip_chunks))
-    try:
-        layout = scan_layout(source)
-        # Without a recognisable structure the parser decides what the input is.
-        reader = source if layout is None else ChunkView(source, layout.newest_first(skipped), on_chunk)
-        unread = "later" if layout is None else "older"
+
+    def read(reader: BinaryIO) -> Iterator[object]:
+        """The records the parser finds; what it cannot read is counted from the file structure."""
+        nonlocal iteration_failures, first_failure, truncation_reason
         if use_native:
             # Yields (event_record_id, timestamp, kind, value) tuples in the
             # order, and with the failure points, of records_json() below.
             records = iter(_native.NativeRecords(reader, MAX_RECORD_JSON_BYTES))
         else:
             records = iter(PyEvtxParser(reader, number_of_threads=1).records_json())
-        ordinal = -1
         while True:
             try:
                 record = next(records)
             except StopIteration:
-                break
+                return
             except PARSER_ERRORS as exc:
-                # The parser moves on to the next record or chunk by itself.  What
-                # it could not read is counted from the file structure below.
+                # The parser moves on to the next record by itself.
                 iteration_failures += 1
                 if layout is None or iteration_failures > MAX_ITERATION_FAILURES:
-                    if not events:
+                    if not records_seen:
                         raise
                     _log_recovery(exc)
                     add_issue("parser_partial_recovery", "Parser stopped after partial recovery.")
                     truncation_reason = "parser_partial_recovery"
-                    break
-                if iteration_failures == 1:
+                    return
+                if first_failure is None:
                     first_failure = exc
                     _log_recovery(exc)
                 continue
-            ordinal += 1
+            yield record
+
+    def newest_first() -> Iterator[tuple[int, object]]:
+        """Every record with its position in reading order."""
+        if layout is None:  # the parser decides what the input is
+            yield from enumerate(read(source))
+            return
+        ordinal = 0
+        # One block at a time: a block holds its oldest record first.
+        for chunk in layout.newest_first(skipped) or [None]:
+            block = list(read(ChunkView(source, [] if chunk is None else [chunk], on_chunk)))
+            for position in range(len(block) - 1, -1, -1):
+                yield ordinal + position, block[position]
+            ordinal += len(block)
+            if truncation_reason is not None:
+                return
+
+    try:
+        layout = scan_layout(source)
+        if skip_damaged and layout is not None:
+            skipped = sorted({*skipped, *(chunk.index for chunk in layout.unverified)})
+        unread = "later" if layout is None else "older"
+        for ordinal, record in newest_first():
             records_seen += 1
             if use_native:
                 raw_record_id = record[0]
@@ -295,7 +318,7 @@ def parse_evtx_source(
                     )
                     break
                 if normalized.id in seen_ids:
-                    normalized.id = f"{normalized.id}-duplicate-{ordinal}"[:128]
+                    normalized.id = f"{normalized.id}{DUPLICATE_MARK}{ordinal}"[:128]
                 seen_ids.add(normalized.id)
                 normalized_chars += normalized_size
                 shared_texts.apply(normalized)
@@ -310,8 +333,11 @@ def parse_evtx_source(
                     )
             except (KeyError, TypeError, ValueError, UnicodeError, json.JSONDecodeError, RecursionError):
                 add_issue("malformed_record_skipped", "Skipped a malformed record.", record_id, skipped_record=True)
-        if iteration_failures and not events:
+        if first_failure is not None and not events:
             raise first_failure
+        chunks = [] if layout is None or skipped else layout.chunks
+        if chunks and not any(chunk.verified or chunk.expected for chunk in chunks):
+            raise ValueError("no block of this file can be read")
     except PARSER_ERRORS as exc:
         logger.warning(
             "EVTX parser rejected input stage=%s exception_type=%s fingerprint=%s",

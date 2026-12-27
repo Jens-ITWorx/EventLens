@@ -10,12 +10,12 @@ name = "eventlens_native"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-# Pinned to exactly what the locked `evtx` Python wheel (pyevtx-rs 0.12.1) is
+# Pinned to exactly what the locked `evtx` Python wheel (pyevtx-rs 0.19.0) is
 # built from, so the JSON this extension reads is byte-identical to the JSON
 # the Python path receives.
-evtx = { version = "=0.12.2", default-features = false, features = ["multithreading", "wevt_templates"] }
-pyo3 = { version = "=0.28.3", features = ["abi3-py312"] }
-pyo3-file = "=0.16.0"
+evtx = { version = "=0.18.0", default-features = false, features = ["multithreading", "wevt_templates"] }
+pyo3 = { version = "=0.30.1", features = ["abi3-py312"] }
+pyo3-file = "=0.19.0"
 serde_json = { version = "1", features = ["preserve_order"] }
 indexmap = "2"
 # musl's allocator is slow for the many small allocations of JSON parsing;

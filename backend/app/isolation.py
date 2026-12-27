@@ -16,8 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from .combine import CHUNK_BITS, Section, UploadedFile, split_block
-from .layout import scan_layout
+from .combine import UploadedFile, split_block
 from .worker import JOB_VARIABLE
 
 logger = logging.getLogger(__name__)
@@ -128,6 +127,8 @@ def run_analysis(
             "files": files,
             "compress": compress,
             "skip": sorted(skip),
+            # Last try: leave out everything that is known to be damaged.
+            "skip_damaged": number == MAX_ATTEMPTS,
             "memory_mb": ANALYSIS_MEMORY_MB,
         }
         attempt = _run_once(upload, job, deadline, cancelled)
@@ -148,12 +149,6 @@ def run_analysis(
         if attempt.last_chunk < 0:
             break  # not the fault of one block, so leaving one out does not help
         skip.add(attempt.last_chunk)
-        if number == MAX_ATTEMPTS - 1:  # last try: leave out everything that is known to be damaged
-            parts = [Section(upload, file.offset, file.size) for file in files] or [upload]
-            for index, part in enumerate(parts):
-                layout = scan_layout(part)
-                if layout is not None:
-                    skip.update(index << CHUNK_BITS | chunk.index for chunk in layout.unverified)
     message = "This file crashes the EVTX parser, also without its damaged parts."
     if len(files) > 1 and attempt.last_chunk >= 0:
         return _rejected("analysis_crashed", message, file=files[split_block(attempt.last_chunk)[0]].name)

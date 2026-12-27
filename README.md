@@ -18,7 +18,7 @@ Open one or more exported Windows Event Logs (`.evtx`), review related events on
 ## Features
 
 - **Several logs, one timeline** — open up to eight files together; duplicate records are shown once and every record names its file.
-- **Bounded EVTX ingestion** — a 50 MiB upload cap for all files together, a 100,000-event cap, a parse-time budget and explicit `complete` / `partial` / `failed` outcomes. Each file is parsed in a process of its own, so a damaged one cannot take the service down.
+- **Bounded EVTX ingestion** — a 50 MiB upload cap for all files together, a 100,000-event cap, a parse-time budget and explicit `complete` / `partial` / `failed` outcomes. Each upload is parsed in a process of its own, so a damaged file cannot take the service down.
 - **Honest completeness** — EventLens counts the records a file should hold and reports how many are missing and from which period.
 - **Deterministic correlation** — stable rule IDs group related events into incident windows and campaigns, each with a human-readable reason and the evidence event IDs behind it. See [docs/CORRELATION.md](docs/CORRELATION.md).
 - **Burst compression** — thousands of identical warnings collapse into one compressed incident.
@@ -38,10 +38,11 @@ docker compose up --build
 
 Open <http://localhost:1252>. The health endpoint is <http://localhost:1252/health>; its `revision` field reports the injected build SHA (`local` for an unlabelled build). Set `EVENTLENS_REVISION` at build time for a reproducible deployment identity.
 
-To deploy or update a server, run Compose detached from a checkout of the release. Compose builds the image itself; no external delivery controller, webhook or registry is involved:
+To deploy or update a server, check out a release tag and run Compose detached. Compose builds the image itself; no external delivery controller, webhook or registry is involved:
 
 ```bash
-git pull
+git fetch --tags
+git checkout v1.3.0   # or a later release from CHANGELOG.md
 EVENTLENS_REVISION="$(git rev-parse HEAD)" docker compose up -d --build
 curl --fail http://127.0.0.1:1252/health
 ```
@@ -67,7 +68,7 @@ npm run dev
 
 The development UI talks to `http://127.0.0.1:8000`; set `VITE_API_BASE_URL` when the API runs elsewhere. In the production image the UI and API are served from the same origin. The interactive API docs (`/docs`, `/redoc`, `/openapi.json`) are off by default because EventLens has no authentication; start the API with `EVENTLENS_API_DOCS=1` to enable them during development.
 
-The API reads these optional settings from its environment:
+The API reads these optional settings from its environment. `docker-compose.yml` passes them on from your shell or an `.env` file next to it:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -125,7 +126,7 @@ python -m uv pip install --python ../.venv --no-deps dist/eventlens_native-*.whl
 
 `EVENTLENS_NATIVE_NORMALIZER=0` forces the Python normalizer. `tests/test_native_parity.py` compares both paths record by record; point `EVENTLENS_PARITY_EVTX_DIR` at a folder of `.evtx` files to include them, and use `python native/bench.py [file.evtx ...]` to measure both paths.
 
-The real-EVTX tests are skipped unless `EVENTLENS_EVTX_FIXTURE` points to the pinned public fixture; see [backend/tests/fixtures/README.md](backend/tests/fixtures/README.md). CI runs all of the above. It also builds the image and checks it with [scripts/check-image.sh](scripts/check-image.sh): a smoke test, a Trivy scan and a CycloneDX SBOM.
+The real-EVTX tests are skipped unless `EVENTLENS_EVTX_FIXTURE` points to the pinned public fixture; see [backend/tests/fixtures/README.md](backend/tests/fixtures/README.md). CI in the development repository runs all of the above, on every change and once a week; the GitHub mirror contains the released source without that workflow. CI also builds the image and checks it with [scripts/check-image.sh](scripts/check-image.sh): a smoke test, a Trivy scan and a CycloneDX SBOM.
 
 ## Project layout
 

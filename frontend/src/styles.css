@@ -498,6 +498,15 @@ kbd {
   border-color: var(--line-3);
   color: var(--ink);
 }
+.notes-panel {
+  position: fixed;
+  right: 20px;
+  bottom: 48px;
+  z-index: 30;
+  width: min(380px, calc(100vw - 40px));
+  padding: 14px 16px;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 28%);
+}
 .strip-command svg {
   width: 16px;
   height: 16px;
@@ -1308,7 +1317,7 @@ details[open]::details-content {
   .strip-command > :is(span, kbd) {
     display: none;
   }
-  .strip-command {
+  .strip-command:not(.notes-command) {
     width: 36px;
     padding: 0;
     justify-content: center;

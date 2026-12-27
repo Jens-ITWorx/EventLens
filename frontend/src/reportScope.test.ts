@@ -104,3 +104,21 @@ describe("Report selection", () => {
     );
   });
 });
+
+describe("incidents that are only partly selected", () => {
+  it("are named in the report instead of reading as no problem", async () => {
+    const critical = { ...incident("a", ["1", "2"]), campaign_id: null, severity: "critical" };
+    const source = { ...data, incidents: [critical], campaigns: [] };
+    const none = { activeIncident: null, activeCampaign: null, visibleEvents: [], huntingResults: [] };
+    const report = selectReport(prepareExport(source, false), "bookmarks", { ...none, bookmarks: new Set(["1"]) });
+    const text = await reportBlob(report, "markdown").text();
+    expect(text).toContain("Left out: 1 incident (1 high)");
+    expect(text).not.toContain("- No high-severity incidents.");
+    expect(report.selection).toMatchObject({ omitted_incidents: 1, omitted_high_severity: 1 });
+  });
+
+  it("names a reopened investigation as the origin", async () => {
+    const report = prepareExport({ ...data, restored: true }, false);
+    expect(await reportBlob(report, "markdown").text()).toContain("Origin: a saved investigation file");
+  });
+});

@@ -1,5 +1,6 @@
 """Lost records are recovered where possible and otherwise counted, never hidden behind "complete"."""
 
+import io
 import struct
 import threading
 from datetime import UTC, datetime, timedelta
@@ -11,6 +12,7 @@ from evtx_builder import (
     RECORDS_OFFSET,
     build_evtx,
     event,
+    seal,
     simple_log,
     wrapped_log_with_duplicate,
 )
@@ -111,6 +113,35 @@ def test_a_record_added_after_the_header_was_written_is_still_read():
     struct.pack_into("<I", data, FILE_HEADER_BYTES + 48, fourth - FILE_HEADER_BYTES)
     result = parse_evtx_bytes(bytes(data))
     assert [item.id for item in result.events] == ["1", "2", "3", "4", "5"]
+
+
+def test_a_record_behind_an_intact_older_header_is_still_read():
+    """Windows seals the header now and then; records written after that are behind a valid checksum."""
+    data = bytearray(simple_log(chunks=1, per_chunk=5))
+    fourth = record_offsets(bytes(data), 0)[3]
+    chunk = bytearray(data[FILE_HEADER_BYTES : FILE_HEADER_BYTES + CHUNK_BYTES])
+    for position in (16, 32):
+        struct.pack_into("<Q", chunk, position, 3)
+    struct.pack_into("<I", chunk, 48, fourth - FILE_HEADER_BYTES)
+    seal(chunk)
+    data[FILE_HEADER_BYTES : FILE_HEADER_BYTES + CHUNK_BYTES] = chunk
+    result = parse_evtx_bytes(bytes(data))
+    assert [item.id for item in result.events] == ["1", "2", "3", "4", "5"]
+    assert (result.status, result.issues) == ("complete", [])
+
+
+def test_a_limit_inside_a_block_also_costs_the_oldest_records():
+    result = parse_evtx_bytes(simple_log(chunks=3, per_chunk=10), max_events=14)
+    assert [int(item.id) for item in result.events] == list(range(17, 31))
+
+
+def test_the_text_budget_costs_the_oldest_records():
+    data = simple_log(chunks=1, per_chunk=10)
+    size = parse_evtx_bytes(data).normalized_chars
+    result = parser.parse_evtx_source(io.BytesIO(data), max_chars=size // 2)
+    assert result.truncation_reason == "normalized_output_budget_reached"
+    kept = [int(item.id) for item in result.events]
+    assert kept and kept == list(range(11 - len(kept), 11))
 
 
 def test_the_event_limit_keeps_the_newest_records_and_states_what_is_missing():

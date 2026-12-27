@@ -130,7 +130,9 @@ def test_common_shapes_take_the_native_path():
         ("Windows Error Reporting", 1001, "Application"),
         ("Application Hang", 1002, "Application"),
         ("Microsoft-Windows-WER-SystemErrorReporting", 1001, "System"),
+        ("Microsoft-Windows-Security-Auditing", 4697, "Security"),
         ("Microsoft-Windows-Security-Auditing", 4698, "Security"),
+        ("Microsoft-Windows-Security-Auditing", 4719, "Security"),
         ("Microsoft-Windows-TaskScheduler", 106, "Microsoft-Windows-TaskScheduler/Operational"),
     ],
 )
@@ -139,6 +141,23 @@ def test_error_and_task_records_are_told_apart_in_python_only(provider, event_id
     assert native.normalize_json(json.dumps(payload), 1) is None
     payload = security(event_id + 5, Provider={"#attributes": {"Name": provider}}, Channel=channel)
     assert check(json.dumps(payload), 1)
+
+
+@pytest.mark.parametrize("digits", ["3460000", "1234569", "123456789", "9", "999999999"])
+def test_times_as_windows_stores_them_take_the_native_path(digits):
+    moment = {"#attributes": {"SystemTime": f"2026-11-20T08:00:00.{digits}Z"}}
+    assert check(json.dumps(security(TimeCreated=moment)), 1)
+
+
+@pytest.mark.parametrize("event_id", [4768, 4771, 4776])
+def test_domain_sign_in_checks_take_the_native_path(event_id):
+    for status in ("0x0", "0x6", "0x12", "0x18", "0x25", "0xc000006a", "0xc0000071", "0xC0000224", ""):
+        record = security(event_id)
+        record["Event"]["EventData"] = {"TargetUserName": "alice", "Status": status}
+        assert check(json.dumps(record), 1), status
+    for status in ("24", "0x", "0x1_8", " 0x18", "zz"):
+        record["Event"]["EventData"]["Status"] = status
+        check(json.dumps(record), 1)
 
 
 def test_every_defender_record_is_left_to_python():

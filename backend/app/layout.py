@@ -52,6 +52,8 @@ class Chunk:
     sizes: array
     ids: array
     filetimes: array
+    rebuild: bool = False
+    """The header is damaged or older than the records behind it, so the parser needs a new one."""
 
     @property
     def order(self) -> int:
@@ -148,7 +150,7 @@ def scan_chunk(index: int, data: bytes) -> Chunk | None:
     trusted = header_ok or (bool(ids) and (first_id == ids[0] or last_id == ids[-1]))
     if trusted and 0 <= announced <= MAX_RECORDS_PER_CHUNK:
         expected = max(expected, announced)
-    return Chunk(index, verified, expected, offsets, sizes, ids, filetimes)
+    return Chunk(index, verified, expected, offsets, sizes, ids, filetimes, rebuild=not verified or position > end)
 
 
 def _read_chunk(source: BinaryIO, index: int) -> bytes:
@@ -243,7 +245,7 @@ class ChunkView(io.RawIOBase):
             if self._on_chunk is not None:
                 self._on_chunk(chunk.index)
             data = _read_chunk(self._source, chunk.index)
-            self._cached = (slot, data if chunk.verified else _repaired(data, chunk))
+            self._cached = (slot, _repaired(data, chunk) if chunk.rebuild else data)
         return self._cached[1]
 
     def read(self, size: int = -1) -> bytes:

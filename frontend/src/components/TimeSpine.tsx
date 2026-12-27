@@ -488,7 +488,7 @@ export const TimeSpine = memo(function TimeSpine({
                   shownIds
                     ? ` ${activity.shownTimed.toLocaleString("en-US")} timestamped events visible with the current filters.`
                     : ""
-                } Counts are available below.`}
+                } ${compact ? "Analysis lists the counts per interval." : "Counts are available below."}`}
               >
                 <div className="spine-bars">
                   {activity.bins.map((bin, index) => (

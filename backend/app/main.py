@@ -14,6 +14,7 @@ from typing import Any, BinaryIO
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import MutableHeaders
 from starlette.datastructures import UploadFile as StarletteUploadFile
 from starlette.formparsers import MultiPartException
 from starlette.requests import ClientDisconnect
@@ -80,6 +81,13 @@ PARSE_QUEUE_TIMEOUT_SECONDS = 20.0
 # An upload holds a slot while it is received, so a stalled one has to give it back.
 UPLOAD_IDLE_SECONDS = 15.0
 UPLOAD_TOTAL_SECONDS = 300.0
+UPLOAD_BYTES_PER_SECOND = 32 * 1024
+# An answer stays in memory until it is read, so a client that hardly reads is disconnected.
+SEND_GRACE_SECONDS = 15.0
+SEND_BYTES_PER_SECOND = 32 * 1024
+SEND_PIECE_BYTES = 256 * 1024
+MAX_ANSWERS_BEING_SENT = 4
+_answers_being_sent = 0
 _parse_slots = asyncio.Semaphore(PARSE_CONCURRENCY)
 _parse_admission_lock = asyncio.Lock()
 _parse_inflight = 0
@@ -99,11 +107,13 @@ class RequestBodyLimitMiddleware:
         max_bytes: int,
         idle_seconds: float = UPLOAD_IDLE_SECONDS,
         total_seconds: float = UPLOAD_TOTAL_SECONDS,
+        bytes_per_second: float = UPLOAD_BYTES_PER_SECOND,
     ) -> None:
         self.app = app
         self.max_bytes = max_bytes
         self.idle_seconds = idle_seconds
         self.total_seconds = total_seconds
+        self.bytes_per_second = bytes_per_second
 
     async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope.get("type") != "http" or scope.get("path") != "/api/analyze" or scope.get("method") != "POST":
@@ -125,7 +135,7 @@ class RequestBodyLimitMiddleware:
         body_complete = False
         rejection: tuple[int, str, str] | None = None
         response_started = False
-        deadline = time.monotonic() + self.total_seconds
+        started = time.monotonic()
 
         async def limited_receive() -> dict[str, Any]:
             nonlocal consumed, body_complete, rejection
@@ -134,7 +144,9 @@ class RequestBodyLimitMiddleware:
             if body_complete:  # only waiting for the client to leave
                 return await receive()
             try:
-                remaining = max(0.0, deadline - time.monotonic())
+                # Next to a pause, a trickle must not keep the slot either.
+                allowed = min(self.total_seconds, self.idle_seconds + consumed / self.bytes_per_second)
+                remaining = max(0.0, started + allowed - time.monotonic())
                 message = await asyncio.wait_for(receive(), timeout=min(self.idle_seconds, remaining))
             except TimeoutError:
                 rejection = TOO_SLOW
@@ -178,15 +190,29 @@ class RequestBodyLimitMiddleware:
 app.add_middleware(RequestBodyLimitMiddleware, max_bytes=MAX_REQUEST_BYTES)
 
 
-@app.middleware("http")
-async def response_security_headers(request, call_next):
-    response = await call_next(request)
-    for name, value in SECURITY_HEADERS.items():
-        response.headers[name] = value
-    if request.url.path.startswith("/api/") or request.url.path == "/health":
-        response.headers["Cache-Control"] = "no-store"
-        response.headers["Pragma"] = "no-cache"
-    return response
+class SecurityHeadersMiddleware:
+    """Works on the messages themselves, so a slow client is noticed where the answer is sent."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message: dict[str, Any]) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers.update(SECURITY_HEADERS)
+                if scope["path"].startswith("/api/") or scope["path"] == "/health":
+                    headers.update({"Cache-Control": "no-store", "Pragma": "no-cache"})
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+
+app.add_middleware(SecurityHeadersMiddleware)
 
 
 @app.get("/health")
@@ -224,6 +250,8 @@ async def _admission() -> AsyncIterator[None]:
     """
     global _parse_inflight
     async with _parse_admission_lock:
+        if _answers_being_sent >= MAX_ANSWERS_BEING_SENT:
+            raise _capacity_error("EventLens is still sending earlier results; retry shortly.")
         if _parse_inflight >= PARSE_CONCURRENCY + PARSE_QUEUE_LIMIT:
             raise _capacity_error("EventLens is already analyzing its maximum concurrent uploads; retry shortly.")
         _parse_inflight += 1
@@ -244,6 +272,35 @@ async def _parse_slot() -> AsyncIterator[None]:
         yield
     finally:
         _parse_slots.release()
+
+
+class AnswerTooSlow(RuntimeError):
+    pass
+
+
+class AnalysisAnswer(Response):
+    """Send a result in pieces, at a minimum speed."""
+
+    media_type = "application/json"
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        global _answers_being_sent
+        _answers_being_sent += 1
+        started = time.monotonic()
+        try:
+            await send({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})
+            for start in range(0, max(1, len(self.body)), SEND_PIECE_BYTES):
+                piece = self.body[start : start + SEND_PIECE_BYTES]
+                more = start + SEND_PIECE_BYTES < len(self.body)
+                allowed = SEND_GRACE_SECONDS + start / SEND_BYTES_PER_SECOND
+                await asyncio.wait_for(
+                    send({"type": "http.response.body", "body": piece, "more_body": more}),
+                    timeout=max(0.0, started + allowed - time.monotonic()),
+                )
+        except TimeoutError as exc:
+            raise AnswerTooSlow("The client read the result too slowly and was disconnected.") from exc
+        finally:
+            _answers_being_sent -= 1
 
 
 ANALYZE_OPENAPI = {
@@ -349,7 +406,7 @@ async def analyze(request: Request):
     headers = {"Vary": "Accept-Encoding"}
     if compress:
         headers["Content-Encoding"] = "gzip"
-    return Response(content=outcome.payload, media_type="application/json", headers=headers)
+    return AnalysisAnswer(content=outcome.payload, headers=headers)
 
 
 def _safe_source_name(filename: str | None) -> str:

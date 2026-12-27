@@ -15,6 +15,7 @@ from typing import BinaryIO, NamedTuple
 from .layout import MAX_UPLOAD_BYTES
 from .models import NormalizedEvent, ParseIssue, SourceFile, SourceInfo, chronological_key
 from .parser import (
+    DUPLICATE_MARK,
     MAX_EVENTS,
     MAX_NORMALIZED_CHARS,
     MAX_PARSE_SECONDS,
@@ -108,9 +109,10 @@ def measure(stream: BinaryIO) -> SourceInfo:
 
 def _record_key(event: NormalizedEvent) -> tuple | None:
     """What makes a record the same record in another copy of the log."""
-    if not event.id.isdigit() or event.timestamp is None:
+    number = event.id.partition(DUPLICATE_MARK)[0]
+    if not number.isdigit() or event.timestamp is None:
         return None
-    return event.computer, event.channel, event.id, event.timestamp, event.provider, event.event_id
+    return event.computer, event.channel, number, event.timestamp, event.provider, event.event_id
 
 
 def _drop_duplicates(results: list[ParseResult]) -> None:
@@ -178,6 +180,7 @@ def parse_files(
     files: list[UploadedFile],
     skip_chunks: Iterable[int] = (),
     on_chunk: Callable[[int], None] | None = None,
+    skip_damaged: bool = False,
 ) -> tuple[ParseResult, list[SourceFile]]:
     """Parse every file and merge the records; an unreadable file is reported by name."""
     if sum(file.size for file in files) > MAX_UPLOAD_BYTES:
@@ -197,6 +200,7 @@ def parse_files(
                 max_seconds=milliseconds / left / 1000,
                 skip_chunks=[chunk for owner, chunk in skipped if owner == index],
                 on_chunk=report,
+                skip_damaged=skip_damaged,
                 max_chars=chars // left,
             )
         except EvtxParseError as exc:

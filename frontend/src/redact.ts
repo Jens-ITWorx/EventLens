@@ -72,19 +72,26 @@ export function redactionTiles(summary: RedactionSummary): RedactionTile[] {
 }
 
 const EMAIL_RE = /(?<![\p{L}\p{N}])[\p{L}\p{N}._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/giu;
-const DOMAIN_IDENTITY_RE = /(?<![\p{L}\p{N}_:])[\p{L}\p{N}][\p{L}\p{N}._-]+\\[\p{L}\p{N}._-]+\$?(?![\p{L}\p{N}_])/gu;
-const SID_RE = /\bS-\d(?:-\d+){2,}\b/gi;
+/** Not after a drive letter. A capitalised account may be a full name: ACME\Jan Peeters. */
+const DOMAIN_IDENTITY_RE =
+  /(?<![\p{L}\p{N}_]|(?<![\p{L}\p{N}])[A-Za-z]:)[\p{L}\p{N}][\p{L}\p{N}._-]+\\(?:\p{Lu}\p{Ll}+(?: \p{Lu}\p{Ll}+){1,2}|[\p{L}\p{N}._-]+\$?)(?![\p{L}\p{N}_])/gu;
+/** Task names glue a SID to other text, so only a lower-case one needs a word boundary. */
+const SID_RE = /(?<![A-Za-z])s-1(?:-\d+){2,}|S-1(?:-\d+){2,}/g;
+/** A name in a directory or a certificate: CN=Jan Peeters,OU=Sales,DC=corp. */
+const DISTINGUISHED_NAME_RE =
+  /\b(?:CN|OU|DC|UID)=[^,;=\r\n"\\]+(?:,\s*(?:CN|OU|DC|UID|O|L|ST|S|C|E)=[^,;=\r\n"\\]+)*/gi;
 const MACHINE_ACCOUNT_RE = /\b[A-Za-z0-9][A-Za-z0-9_.-]{1,}\$(?![\w])/g;
 const MAC_RE = /(?<![0-9A-F:-])[0-9A-F]{2}([:-])(?:[0-9A-F]{2}\1){4}[0-9A-F]{2}(?![0-9A-F:-])/gi;
-const IPV4_RE = /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/g;
+const IPV4_RE = /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?!\d|\.\d)/g;
 const IPV4_MAPPED_IPV6_RE = /(?<![0-9A-Fa-f:])(?:[0-9A-Fa-f]{0,4}:){2,8}(?:\d{1,3}\.){3}\d{1,3}(?![\w:])/gi;
-const IPV6_RE = /(?<![0-9A-Fa-f:])(?:[0-9A-Fa-f]{0,4}:){2,8}[0-9A-Fa-f]{0,4}(?![0-9A-Fa-f:])/g;
+const IPV6_RE =
+  /(?:(?<![\w:])|(?<=(?<![\w:])\w*[G-Zg-z_]\w*:))(?:[0-9A-Fa-f]{0,4}:){2,8}[0-9A-Fa-f]{0,4}(?![0-9A-Fa-f:])/g;
 
 // --- paths ---
 // A path ends at a file extension when it has one. Otherwise nothing marks its end, because folder
-// names contain spaces: the rest of the sentence is masked with it rather than half of a name exported.
+// names contain spaces, and neither does the dot in "Report 2.0 Smith.docx": the rest of the sentence is masked with it rather than half of a name exported.
 const SEGMENT = String.raw`(?:(?![A-Za-z]:[\\/])[^\\/:*?"<>|\r\n])`;
-const PATH_REST = String.raw`(?:${SEGMENT}+[\\/])*(?:${SEGMENT}*?\.[A-Za-z0-9]{1,8}(?=$|[\s,;:!?)\]]|["'])|${SEGMENT}*)`;
+const PATH_REST = String.raw`(?:${SEGMENT}+[\\/])*(?:${SEGMENT}*?\.(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{1,5}(?=$|[\s,;:!?)\]]|["'])|${SEGMENT}*)`;
 const PATH_ROOTS = [
   String.raw`(?:file:\/{2,3}|\\\\[?.]\\)?[A-Za-z]:[\\/](?=[^\s\\/])`,
   String.raw`\\(?:Device|SystemRoot|\?\?)\\`,
@@ -105,29 +112,53 @@ const TWO_LABEL_HOST_RE =
   /(?<![\w.-])(?!(?:system|asp|ado|vb|microsoft)\.)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.(?:corp|local|localdomain|lan|internal|intranet|home|domain|priv|private|ad|test|example|com|net|org|edu|gov|info|biz|cloud|tech|dev|io|co|eu|be|nl|de|fr|uk|lu|ie|ch|at|es|pt|it|pl|cz|dk|se|no|fi|us|ca|au)(?![\w-]|\.\w)/gi;
 
 // --- secrets ---
-const SECRET_HINT_RE = /pass|pwd|secret|token|api.?key|securestring|bearer|basic|\buser\b/i;
+const SECRET_HINT_RE =
+  /pass|pwd|secret|token|api.?key|securestring|bearer|basic|\buser\b|\bnet1?(?:\.exe)?\s+use\b|[-/](?:r?p|r?u|pw|username|login|credential|e[a-z]{0,13})\b/i;
 const SECRET_VALUE = String.raw`("[^"]*"|'[^']*'|[^\s"',;&]+)`;
+const SWITCH_VALUE = String.raw`("[^"]*"|'[^']*'|[^\s"']+)`;
+const ACCOUNT_SWITCH_RES = [
+  new RegExp(String.raw`((?<!\w)[-/](?:username|user|ru|login|credential)(?:\s+|[:=]\s*))${SWITCH_VALUE}`, "gi"),
+  new RegExp(
+    String.raw`(\b(?:psexec(?:64)?|winrs|sqlcmd|osql|mysql|schtasks|tasklist|taskkill)(?:\.exe)?\s[^\r\n]*?\s[-/]u(?:\s+|:))${SWITCH_VALUE}`,
+    "gi",
+  ),
+];
 /** Each pattern keeps its first group and masks the second one. */
 const SECRET_RES = [
   new RegExp(
     String.raw`((?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|access[_-]?key)["']?\s*[:=]\s*)${SECRET_VALUE}`,
     "gi",
   ),
-  new RegExp(String.raw`((?<!\w)[-/](?:password|passwd|pass|pwd|token|secret)\s+)${SECRET_VALUE}`, "gi"),
+  new RegExp(
+    String.raw`((?<!\w)[-/](?:password|passwd|passphrase|pass|pwd|pw|rp|token|secret)(?:\s+|[:=]\s*))${SWITCH_VALUE}`,
+    "gi",
+  ),
+  // A bare -p means something else in most programs.
+  new RegExp(
+    String.raw`(\b(?:psexec(?:64)?|plink|pscp|putty|winrs|sqlcmd|osql|mysql|schtasks|tasklist|taskkill)(?:\.exe)?\s[^\r\n]*?\s[-/]p(?:\s+|:))${SWITCH_VALUE}`,
+    "gi",
+  ),
+  // net use X: \\server\share [password] /user:name [password]
+  /(\bnet1?(?:\.exe)?\s+use\s[^\r\n]*?\/user:(?:"[^"]*"|\S+)\s+)([^\s/]\S*)/gi,
+  /(\bnet1?(?:\.exe)?\s+use\s+(?:(?:[a-z]:|\*)\s+)?\\\\\S+\s+)([^\s/]\S*)/gi,
+  // The command itself, as base64.
+  /((?<!\w)[-/]e[a-z]{0,13}\s+)([A-Za-z0-9+/]{20,}={0,2})/gi,
   new RegExp(String.raw`(ConvertTo-SecureString\s+(?:-String\s+)?)${SECRET_VALUE}`, "gi"),
   /(\bnet1?(?:\.exe)?\s+user\s+)([^\s/]\S*(?:\s+[^\s/]\S*)?)/gi,
   /(\bAuthorization:\s*(?:Basic|Bearer)\s+|\bBearer\s+(?=\S*[\d._=-]))([\w.~+/=-]+)/gi,
 ];
 const URL_LOGIN_RE = /(?<=:\/\/)[^\s/@"'<>]+(?=@)/g;
+const URL_PATH_RE = /(?<=\b(?:https?|ftps?|wss?|ldaps?):\/\/[^\s/"'<>]+)\/[^\s"'<>)\]]*[^\s"'<>)\].,;:!?/]/gi;
 
 // --- field names ---
 const IDENTITY_KEY_RE =
-  /(user(name)?|account|upn|principal|subject.*user|target.*user|machineaccount|email|membername|ownername|callername|(^|[._])(displayname|fullname|givenname|surname)$)/i;
+  /(user(name)?|account|upn|principal|subject.*user|target.*user|machineaccount|email|membername|ownername|callername|attributevalue$|(^|[._])(displayname|fullname|givenname|surname)$)/i;
+const DISTINGUISHED_KEY_RE = /(?:^|[a-z._])DN$/;
 /** Case-sensitive on purpose: TargetUserSid is an identity, SSID the name of a wireless network. */
 const SID_KEY_RE = /(?:^|[^A-Za-z]|[a-z])(?:Sid|SID)|(?:^|[._])sid/;
 const EMAIL_KEY_RE = /(email|mail)/i;
 const HOST_KEY_RE =
-  /(computer|host(name)?|workstation|machine|servername|dnshostname|bssid$|mac(addr(ess)?)?$|stationid$|targetinfo$)/i;
+  /(computer|host(name)?|workstation|machine|servername|clientname$|dnshostname|bssid$|mac(addr(ess)?)?$|stationid$|targetinfo$)/i;
 const DOMAIN_KEY_RE = /(domain(name)?|queryname|(^|[._])query|realm|(^|[._])ssid)$/i;
 const PATH_KEY_RE =
   /(path|filename|image|executable|process(?!_?id)(name)?|command(line)?|directory|folder|sharename|objectname|relativetargetname|taskname|scriptblock|contextinfo|(^|[._])(payload|application)$)/i;
@@ -144,13 +175,21 @@ const EVERYDAY_WORDS = new Set(
     "client computer crash created data default device dns domain error event events evidence failed failure group " +
     "guest host identity incident information install installed kernel local lockout log logon logs machine member " +
     "microsoft name network none normal null of on power process program public record recorded records report " +
-    "reporting root same security sequence server service services session shutdown sign-in single source started " +
+    "disabled enabled false true yes reporting root same security sequence server service services session shutdown sign-in single source started " +
     "startup stopped system test time timeout unexpected unknown unavailable user users warning window windows"
   ).split(" "),
 );
-/** Values whose field name says nothing, by provider and event: a DCOM permission error carries domain and account. */
+/** Values whose field name says nothing or misleads, by provider and event: a DCOM permission error carries domain and account. */
 const POSITIONAL_FIELDS = new Map<string, Record<string, RedactionCategory>>([
   ["microsoft-windows-distributedcom 10016", { param6: "domains", param7: "identities" }],
+  ["microsoft-windows-security-auditing 4769", { ServiceName: "identities" }],
+  ["microsoft-windows-networkprofile 10000", { Name: "domains", Description: "domains" }],
+  ["microsoft-windows-networkprofile 10001", { Name: "domains", Description: "domains" }],
+  [
+    "microsoft-windows-terminalservices-remoteconnectionmanager 1149",
+    { Param1: "identities", Param2: "domains", Param3: "ips" },
+  ],
+  ["microsoft-windows-printservice 307", { Param2: "paths", Param3: "identities", Param4: "hosts", Param5: "paths" }],
 ]);
 /** The account name in a profile path such as C:\Users\smith\ or /home/smith/. */
 const PROFILE_FOLDER_RE =
@@ -193,9 +232,17 @@ function increment(summary: RedactionSummary, category: RedactionCategory): void
   summary.total += 1;
 }
 
-export function fieldCategory(key: string): RedactionCategory | null {
+function positionalCategory(event: EventItem, key: string): RedactionCategory | undefined {
+  return POSITIONAL_FIELDS.get(`${event.provider.toLowerCase()} ${event.event_id}`)?.[
+    key.slice(key.lastIndexOf(".") + 1)
+  ];
+}
+
+export function fieldCategory(path: string): RedactionCategory | null {
+  // "UserData" is where Windows puts the field, not what it holds.
+  const key = path.replace(/^(?:User|Event)Data\./, "");
   if (EMAIL_KEY_RE.test(key)) return "emails";
-  if (SID_KEY_RE.test(key) || IDENTITY_KEY_RE.test(key)) return "identities";
+  if (SID_KEY_RE.test(key) || IDENTITY_KEY_RE.test(key) || DISTINGUISHED_KEY_RE.test(key)) return "identities";
   if (DOMAIN_KEY_RE.test(key)) return "domains";
   if (HOST_KEY_RE.test(key)) return "hosts";
   if (PATH_KEY_RE.test(key)) return "paths";
@@ -255,9 +302,8 @@ function collectKnownValues(source: Analysis, lookup: FieldLookup): KnownMatcher
   for (const event of source.events) {
     add(event.computer ?? "", "hosts");
     addProfiles(event.summary);
-    const positional = POSITIONAL_FIELDS.get(`${event.provider.toLowerCase()} ${event.event_id}`);
     for (const [key, value] of Object.entries(event.fields ?? {})) {
-      const category = lookup(key) ?? positional?.[key.slice(key.lastIndexOf(".") + 1)];
+      const category = lookup(key) ?? positionalCategory(event, key);
       if (category) add(value, category);
       addProfiles(value);
     }
@@ -363,6 +409,15 @@ function redactPaths(value: string, context: Context): string {
 }
 
 function redactSecrets(value: string, context: Context): string {
+  const accounts = ACCOUNT_SWITCH_RES.reduce(
+    (text, pattern) =>
+      text.replace(pattern, (match: string, lead: string, account: string) => {
+        if (/^(?:\$|\/|-|\[REDACTED_)/.test(account)) return match;
+        increment(context.summary, "identities");
+        return lead + context.names.token("identities", account);
+      }),
+    value,
+  );
   return SECRET_RES.reduce(
     (text, pattern) =>
       text.replace(pattern, (match: string, lead: string, secret: string) => {
@@ -370,7 +425,7 @@ function redactSecrets(value: string, context: Context): string {
         increment(context.summary, "secrets");
         return lead + context.names.token("secrets", secret);
       }),
-    value,
+    accounts,
   );
 }
 
@@ -378,7 +433,11 @@ function redactText(value: string, context: Context): string {
   if (!value) return value;
   // Every pattern below has a required literal. Skip scans that cannot match.
   let next = context.known ? replaceLongValues(value, context, context.known) : value;
-  if (next.includes("://")) next = replacePattern(next, URL_LOGIN_RE, "secrets", context);
+  if (next.includes("://")) {
+    next = replacePattern(next, URL_LOGIN_RE, "secrets", context);
+    next = replacePattern(next, URL_PATH_RE, "paths", context);
+  }
+  if (next.includes("=")) next = replacePattern(next, DISTINGUISHED_NAME_RE, "identities", context);
   if (SECRET_HINT_RE.test(next)) next = redactSecrets(next, context);
   if (next.includes("\\") || next.includes("/")) next = redactPaths(next, context);
   if (next.includes("@")) next = replacePattern(next, EMAIL_RE, "emails", context);
@@ -398,8 +457,8 @@ function redactText(value: string, context: Context): string {
 
 type Remaining = { untouched: Set<string>; partly: Set<string> };
 
-function redactField(key: string, value: string, context: Context, remaining: Remaining): string {
-  const category = context.category(key);
+function redactField(event: EventItem, key: string, value: string, context: Context, remaining: Remaining): string {
+  const category = context.category(key) ?? positionalCategory(event, key);
   if (category && value) {
     increment(context.summary, category);
     return context.names.token(category, value);
@@ -413,14 +472,21 @@ function redactField(key: string, value: string, context: Context, remaining: Re
 
 function redactEvent(event: EventItem, context: Context, remaining: Remaining): EventItem {
   const fields = Object.fromEntries(
-    Object.entries(event.fields ?? {}).map(([key, value]) => [key, redactField(key, value, context, remaining)]),
+    Object.entries(event.fields ?? {}).map(([key, value]) => [key, redactField(event, key, value, context, remaining)]),
   );
   let computer = event.computer ?? "";
   if (computer) {
     increment(context.summary, "hosts");
     computer = context.names.token("hosts", computer);
   }
-  return { ...event, computer, summary: redactText(event.summary, context), fields };
+  return {
+    ...event,
+    computer,
+    provider: replaceKnownValues(event.provider, context),
+    ...(event.channel ? { channel: replaceKnownValues(event.channel, context) } : {}),
+    summary: redactText(event.summary, context),
+    fields,
+  };
 }
 
 function redactCampaign(campaign: Campaign, context: Context): Campaign {

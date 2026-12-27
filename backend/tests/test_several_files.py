@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
-from evtx_builder import build_evtx, event, simple_log
+from evtx_builder import build_evtx, event, simple_log, wrapped_log_with_duplicate
 
 from app import combine, isolation, main, parser
 from app.combine import CHUNK_BITS, UploadedFile
@@ -58,6 +58,13 @@ def test_one_file_keeps_its_own_record_numbers():
     assert [item["id"] for item in body["events"]] == ["1", "2"]
     assert body["sources"] == []
     assert body["source_info"]["size_bytes"] > 0
+
+
+def test_a_repeated_record_number_in_two_files_is_shown_once_too():
+    copy = wrapped_log_with_duplicate(damaged=False)
+    body = post(("one.evtx", copy), ("two.evtx", copy)).json()
+    assert len(body["events"]) == 4
+    assert {item["id"].partition(":")[0] for item in body["events"]} == {"1"}
 
 
 def test_a_record_that_is_in_two_files_is_shown_once():

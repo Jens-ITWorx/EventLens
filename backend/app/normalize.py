@@ -10,6 +10,8 @@ ReportKind = Literal["crash", "hang", "bugcheck", "live-kernel", "other"]
 AUTH_EVENT_IDS = {4624, 4625, 4634, 4647, 4648, 4672, 4740, 4768, 4769, 4771, 4776}
 ACCOUNT_CHANGE_EVENT_IDS = {4720, 4728, 4732, 4756}
 TASK_REGISTERED_AUDIT = 4698
+SERVICE_INSTALLED_AUDIT = 4697
+AUDIT_POLICY_CHANGED = 4719
 AUDIT_FAILURE_KEYWORD = 0x0010_0000_0000_0000
 AUDIT_SUCCESS_KEYWORD = 0x0020_0000_0000_0000
 LEVELS = {0: "information", 1: "critical", 2: "error", 3: "warning", 4: "information", 5: "verbose"}
@@ -188,6 +190,35 @@ def is_security_audit(provider: str, channel: str) -> bool:
     return _fold(provider) == "microsoft-windows-security-auditing" and _fold(channel) == "security"
 
 
+# Status codes of domain sign-in checks that mean a wrong name or password, or an account that may not
+# sign in.  Expired passwords and clock differences are ordinary and left out.
+KERBEROS_REFUSED = frozenset({0x6, 0x12, 0x18})
+NTLM_ORDINARY = frozenset({0xC0000071, 0xC0000224})
+
+
+def _status(fields: dict[str, str]) -> int | None:
+    try:
+        return int(fields.get("EventData.Status", "").strip(), 0)
+    except ValueError:
+        return None
+
+
+def sign_in_result(provider: str, channel: str, event_id: int | None, fields: dict[str, str]) -> AuditOutcome | None:
+    """Whether a record is a failed or successful sign-in; a domain controller logs its own kinds."""
+    if event_id not in {4624, 4625, 4768, 4771, 4776} or not is_security_audit(provider, channel):
+        return None
+    if event_id in {4624, 4625}:
+        return "success" if event_id == 4624 else "failure"
+    status = _status(fields)
+    if status is None:
+        return None
+    if status == 0:
+        return None if event_id == 4771 else "success"
+    if event_id == 4776:
+        return None if status in NTLM_ORDINARY else "failure"
+    return "failure" if status in KERBEROS_REFUSED else None
+
+
 def is_service_control_manager(provider: str, channel: str) -> bool:
     return _fold(provider) == "service control manager" and _fold(channel) == "system"
 
@@ -261,6 +292,20 @@ def report_subject(provider: str, channel: str, event_id: int | None, fields: di
     return data_value(fields, "AppName", 0) or fields.get("process", "").strip()
 
 
+def report_id(provider: str, channel: str, event_id: int | None, fields: dict[str, str]) -> str:
+    """The identity of an error report.  Windows can log the same report again for weeks."""
+    if is_windows_error_reporting(provider, channel, event_id):
+        value = data_value(fields, "ReportId", 19)
+    elif is_bugcheck_record(provider, channel, event_id):
+        value = data_value(fields, "param3", 2)
+    elif is_application_error(provider, channel, event_id):
+        value = data_value(fields, "IntegratorReportId", 12)
+    else:
+        value = fields.get("EventData.ReportId", "")
+    value = value.strip().strip("{}").casefold()
+    return value if value.strip("0-") else ""
+
+
 def is_task_registered(provider: str, channel: str, event_id: int | None) -> bool:
     """Security 4698 (audited) or TaskScheduler 106: a scheduled task was registered."""
     if event_id == TASK_REGISTERED_AUDIT:
@@ -281,6 +326,17 @@ DEFENDER_DISABLED = {
 }
 
 
+DEFENDER_SETTING_CHANGED = 5007
+
+
+def is_defender_exclusion(provider: str, channel: str, event_id: int | None, fields: dict[str, str]) -> bool:
+    return (
+        event_id == DEFENDER_SETTING_CHANGED
+        and is_defender(provider, channel)
+        and "\\exclusions\\" in fields.get("EventData.New Value", "").casefold()
+    )
+
+
 def is_defender(provider: str, channel: str) -> bool:
     return (
         _fold(provider) == "microsoft-windows-windows defender"
@@ -289,11 +345,10 @@ def is_defender(provider: str, channel: str) -> bool:
 
 
 def is_script_block(provider: str, channel: str, event_id: int | None) -> bool:
-    return (
-        event_id == 4104
-        and _fold(provider) == "microsoft-windows-powershell"
-        and _fold(channel) == "microsoft-windows-powershell/operational"
-    )
+    return event_id == 4104 and (_fold(provider), _fold(channel)) in {
+        ("microsoft-windows-powershell", "microsoft-windows-powershell/operational"),
+        ("powershellcore", "powershellcore/operational"),
+    }
 
 
 def is_event_log(provider: str, channel: str) -> bool:
@@ -333,6 +388,8 @@ def classify(
     channel_lower = channel.casefold()
     if is_service_control_manager(provider, channel):
         return "service"
+    if is_security_audit(provider, channel) and event_id == SERVICE_INSTALLED_AUDIT:
+        return "service"
     if is_dns_client(provider, channel) or any(
         token in provider_lower for token in ("networkprofile", "tcpip", "dhcp", "nlasvc")
     ):
@@ -340,7 +397,7 @@ def classify(
     if is_security_audit(provider, channel) and event_id in AUTH_EVENT_IDS:
         return "authentication"
     if is_log_cleared(provider, channel, event_id) or (
-        is_security_audit(provider, channel) and event_id in ACCOUNT_CHANGE_EVENT_IDS
+        is_security_audit(provider, channel) and event_id in ACCOUNT_CHANGE_EVENT_IDS | {AUDIT_POLICY_CHANGED}
     ):
         return "security"
     if is_task_registered(provider, channel, event_id) or is_defender(provider, channel):
@@ -388,10 +445,14 @@ def summarize(
             threat = fields.get("EventData.Threat Name") or "a threat"
             action = {1116: "detected", 1117: "acted on"}.get(event_id, "could not act on")
             return f"Defender {action} {threat}"
+        if is_defender_exclusion(provider, channel, event_id, fields):
+            return "Defender exclusion added or changed"
+    if category == "security" and event_id == AUDIT_POLICY_CHANGED:
+        return "Audit policy changed"
     if category == "authentication" and event_id == 4624:
         account = fields.get("EventData.TargetUserName") or fields.get("TargetUserName")
         return f"Successful sign-in for {account}" if account else "Successful sign-in recorded"
-    if category == "service" and event_id == 7045:
+    if category == "service" and event_id in {7045, SERVICE_INSTALLED_AUDIT}:
         service = fields.get("EventData.ServiceName") or fields.get("service")
         return f"Service installed: {service}" if service else "Service installed"
     if category == "security" and event_id == 1102:
@@ -411,7 +472,7 @@ def summarize(
     if category == "service" and event_id in {7023, 7024, 7031, 7034}:
         service = fields.get("EventData.param1") or fields.get("UserData.param1") or fields.get("service")
         return f"{service} terminated unexpectedly" if service else "Service failure recorded"
-    if category == "authentication" and event_id == 4625:
+    if category == "authentication" and sign_in_result(provider, channel, event_id, fields) == "failure":
         account = fields.get("EventData.TargetUserName") or fields.get("TargetUserName")
         return f"Failed sign-in for {account}" if account else "Failed sign-in recorded"
     return f"{provider} event {event_id}" if event_id is not None else f"{provider} event"

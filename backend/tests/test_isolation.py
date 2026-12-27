@@ -149,3 +149,18 @@ def test_the_server_answers_the_next_upload_after_a_crash(monkeypatch):
     assert (first.status_code, first.json()["detail"]["code"]) == (422, "analysis_crashed")
     assert first.headers["cache-control"] == "no-store"
     assert (second.status_code, second.json()["parse"]["parsed_events"]) == (200, 3)
+
+
+def test_the_server_never_scans_the_file_itself(monkeypatch):
+    """A scan in the server process has no deadline; the last attempt leaves that to the worker."""
+    jobs = []
+
+    def crashing(_upload, job, _deadline, _cancelled):
+        jobs.append(job)
+        return isolation._Attempt(last_chunk=len(jobs))
+
+    monkeypatch.setattr(isolation, "_run_once", crashing)
+    outcome = run_analysis(upload(simple_log(chunks=1, per_chunk=1)), "a.evtx", False)
+    assert outcome.detail["code"] == "analysis_crashed"
+    assert not hasattr(isolation, "scan_layout")
+    assert [job["skip_damaged"] for job in jobs] == [False, False, True]

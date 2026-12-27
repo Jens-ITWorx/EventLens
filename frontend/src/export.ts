@@ -6,7 +6,14 @@ import type { Analysis, Incident, ParseIssue } from "./types";
 export type PreparedExport = {
   analysis: Analysis;
   redaction: RedactionSummary | null;
-  selection?: { scope: string; selected_events: number; source_events: number };
+  selection?: {
+    scope: string;
+    selected_events: number;
+    source_events: number;
+    /** Incidents of which only a part of the evidence is selected, so they are not in the report. */
+    omitted_incidents?: number;
+    omitted_high_severity?: number;
+  };
 };
 
 const REDACTION_TOKEN_RE = /^\[REDACTED_[A-Z]+(?:_\d+)?\](?:\.evtx)?$/;
@@ -70,13 +77,18 @@ function bySeverity<T extends { severity: string; start: string | null }>(items:
     .map(({ item }) => item);
 }
 
-function summaryLines(analysis: Analysis): string[] {
+export function isHighSeverity(incident: Pick<Incident, "severity">): boolean {
+  return (SEVERITY_RANK[incident.severity] ?? 0) >= 2;
+}
+
+function summaryLines(analysis: Analysis, selection: PreparedExport["selection"]): string[] {
   const tones = { high: 0, medium: 0, info: 0 };
   for (const incident of analysis.incidents) {
     const rank = SEVERITY_RANK[incident.severity] ?? 0;
     tones[rank >= 2 ? "high" : rank === 1 ? "medium" : "info"] += 1;
   }
-  const high = bySeverity(analysis.incidents).filter((incident) => (SEVERITY_RANK[incident.severity] ?? 0) >= 2);
+  const high = bySeverity(analysis.incidents).filter(isHighSeverity);
+  const omitted = selection?.omitted_incidents ?? 0;
   return [
     "## Summary",
     "",
@@ -86,7 +98,12 @@ function summaryLines(analysis: Analysis): string[] {
           "- High severity:",
           ...high.map((incident) => `  - ${markdownText(incident.title)} (${markdownCode(incidentWindow(incident))})`),
         ]
-      : ["- No high-severity incidents."]),
+      : [omitted ? "- No complete high-severity incident in this selection." : "- No high-severity incidents."]),
+    ...(omitted
+      ? [
+          `- Left out: ${plural(omitted, "incident")} (${selection?.omitted_high_severity ?? 0} high) of which only a part of the evidence is in this selection. Export the entire investigation to see ${omitted === 1 ? "it" : "them"}.`,
+        ]
+      : []),
     "",
   ];
 }
@@ -134,6 +151,11 @@ export function* markdownLines(prepared: PreparedExport, redact: boolean): Gener
           "- Only complete incident windows and campaigns are included. Parser details and redaction totals describe the source analysis.",
         ]
       : []),
+    ...(analysis.restored
+      ? [
+          "- Origin: a saved investigation file, which can be edited. Events and SHA-256 values were not checked against the original log.",
+        ]
+      : []),
     `- Events: ${analysis.events.length}`,
     `- Incidents: ${analysis.incidents.length}`,
     `- Campaigns (recurring incidents): ${campaigns.length}`,
@@ -161,7 +183,7 @@ export function* markdownLines(prepared: PreparedExport, redact: boolean): Gener
       : []),
     "",
   ];
-  lines.push(...summaryLines(analysis));
+  lines.push(...summaryLines(analysis, prepared.selection));
   if (analysis.parse?.issues.length) {
     lines.push("## Parser issues", "");
     const counts = Object.entries(analysis.parse.issue_counts ?? {});

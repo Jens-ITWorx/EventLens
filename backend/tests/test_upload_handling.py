@@ -5,6 +5,7 @@ import errno
 import json
 import threading
 import time
+import traceback
 
 import httpx
 import pytest
@@ -22,7 +23,7 @@ HEAD = (
 TAIL = b"\r\n--" + BOUNDARY + b"--\r\n"
 
 
-async def call(app, parts, *, then_leave=False):
+async def call(app, parts, *, then_leave=False, read_pause=0.0):
     """Send one upload as raw ASGI messages; ``parts`` holds body chunks and pauses in seconds."""
     scope = {
         "type": "http",
@@ -51,6 +52,8 @@ async def call(app, parts, *, then_leave=False):
         await asyncio.sleep(3600)
 
     async def send(message):
+        if message["type"] == "http.response.body":
+            await asyncio.sleep(read_pause)
         sent.append(message)
 
     started = time.monotonic()
@@ -80,6 +83,44 @@ def test_an_upload_that_only_drips_is_ended_after_its_total_time():
     status, body, seconds = asyncio.run(call(limited(idle_seconds=2, total_seconds=0.5), [HEAD, *drip, TAIL]))
     assert (status, code(body)) == (408, "upload_timeout")
     assert seconds < 5
+
+
+def test_an_upload_below_the_minimum_speed_gives_its_slot_back_early():
+    drip = [part for _ in range(200) for part in (b"x", 0.05)]
+    middleware = limited(idle_seconds=0.5, total_seconds=60, bytes_per_second=1_000)
+    status, body, seconds = asyncio.run(call(middleware, [HEAD, *drip, TAIL]))
+    assert (status, code(body)) == (408, "upload_timeout")
+    assert seconds < 3
+
+
+def answer(monkeypatch, payload):
+    monkeypatch.setattr(main, "run_analysis", lambda *_args, **_options: AnalysisOutcome(200, payload))
+
+
+def test_an_answer_is_sent_in_pieces(monkeypatch):
+    payload = bytes(range(256)) * 4_096
+    answer(monkeypatch, payload)
+    status, body, _ = asyncio.run(call(main.app, [HEAD, b"x", TAIL]))
+    assert (status, body) == (200, payload)
+    assert main._answers_being_sent == 0
+
+
+def test_a_client_that_hardly_reads_the_answer_is_disconnected(monkeypatch):
+    answer(monkeypatch, bytes(1024 * 1024))
+    monkeypatch.setattr(main, "SEND_GRACE_SECONDS", 0.2)
+    monkeypatch.setattr(main, "SEND_BYTES_PER_SECOND", 100 * 1024 * 1024)
+    started = time.monotonic()
+    with pytest.raises(BaseException) as failure:
+        asyncio.run(call(main.app, [HEAD, b"x", TAIL], read_pause=5))
+    assert "too slowly" in "".join(traceback.format_exception(failure.value))
+    assert time.monotonic() - started < 4
+    assert main._answers_being_sent == 0
+
+
+def test_answers_that_are_still_being_read_are_bounded(monkeypatch):
+    monkeypatch.setattr(main, "_answers_being_sent", main.MAX_ANSWERS_BEING_SENT)
+    status, body, _ = asyncio.run(call(main.app, [HEAD, b"x", TAIL]))
+    assert (status, code(body)) == (503, "parse_capacity_exceeded")
 
 
 def test_a_slow_but_steady_upload_is_accepted():

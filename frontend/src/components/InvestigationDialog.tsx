@@ -9,7 +9,7 @@ export function InvestigationDialog({
   onCancel,
   onConfirm,
 }: {
-  action: File[] | "clear" | "demo";
+  action: File[] | "clear" | "demo" | "arrived";
   source: string;
   onCancel: () => void;
   onConfirm: () => void;
@@ -28,15 +28,17 @@ export function InvestigationDialog({
       <p>
         {action === "clear"
           ? "The analysis, bookmarks and notes will be cleared from this session. Your original file and preferences will remain."
-          : "Loading " +
-            (action === "demo" ? "the demo" : uploadLabel(action)) +
-            " will replace your current analysis, bookmarks and notes if it succeeds."}
+          : action === "arrived"
+            ? "The new analysis is ready. You wrote notes or added bookmarks while it was loading; opening it will discard them."
+            : "Loading " +
+              (action === "demo" ? "the demo" : uploadLabel(action)) +
+              " will replace your current analysis, bookmarks and notes if it succeeds."}
       </p>
       {typeof action !== "string" && !action.some(isInvestigationFile) && <p>{processingDetail}</p>}
       <p>To keep your bookmarks and notes, first save the investigation in Reports.</p>
       <footer>
         <button type="button" className="secondary-button" onClick={onCancel}>
-          Cancel
+          {action === "arrived" ? "Keep the current one" : "Cancel"}
         </button>
         <button type="button" className="primary-button" onClick={onConfirm}>
           {action === "clear" ? "Clear investigation" : "Replace investigation"}

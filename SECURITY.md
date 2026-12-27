@@ -17,7 +17,7 @@ The EVTX/XML boundary is hostile-input handling, not trusted document parsing. T
 
 - 50 MiB file cap plus a 51 MiB request-envelope gate enforced while ASGI body messages are received, independent of `Content-Length`;
 - 100,000 normalized-event cap;
-- uploads end after 15 seconds without data or 300 seconds in total;
+- uploads end after 15 seconds without data, below 32 KiB/s on average after the first 15 seconds, or after 300 seconds in total; a client that reads its result more slowly than that is disconnected, and at most four results are being sent at a time;
 - one short-lived process per analysis, with a memory limit (768 MB on top of its start-up size) and a hard 35-second limit, so a file that crashes the parser cannot take the service down;
 - cooperative 20-second parser budget;
 - 2 MiB per parser-record JSON cap;
@@ -44,10 +44,18 @@ Malformed/corrupt files are rejected when no event can be recovered; partial rec
 - Frontend release installs use `frontend/package-lock.json` and `npm ci`.
 - Python release installs use `backend/uv.lock` and `uv sync --locked`.
 - Base images are pinned by manifest digest in `Dockerfile`; the maintenance task is to update the tag and digest together and rerun the full validation.
-- CI runs Ruff, backend tests with deprecation warnings treated as errors, `pip-audit`, frontend lint/tests/typecheck/build, `npm audit` and deterministic Playwright journeys.
-- `scripts/check-image.sh` checks a built image: runtime smoke, a Trivy high/critical scan and a CycloneDX SBOM. CI runs it on every change; a host that builds its own image runs it again before deployment.
+- The CI of the development repository runs on every change and weekly: Ruff, backend tests with deprecation warnings treated as errors, `pip-audit`, `cargo audit`, frontend lint/tests/typecheck/build, `npm audit` and deterministic Playwright journeys.
+- `scripts/check-image.sh` checks a built image: runtime smoke, a Trivy high/critical scan and a CycloneDX SBOM. CI runs it on every change and keeps the SBOM as an artifact of the run; a host that builds its own image runs it again before deployment.
 - The real-EVTX CI fixture is fetched from a pinned upstream tag and accepted only when its EVTX magic and SHA-256 match the recorded value.
 - The runtime container is non-root, read-only-compatible, uses a bounded `/tmp`, drops all Linux capabilities and enables `no-new-privileges`.
+
+## Supported versions
+
+Fixes are made in the latest release only. Update to it before you report a problem.
+
+## Reporting a vulnerability
+
+Report a vulnerability privately: on the GitHub repository choose **Security** > **Report a vulnerability**. If that button is not there, open an issue that only asks for a private contact, without details of the vulnerability.
 
 ## Reporting issues
 
